@@ -177,6 +177,117 @@ void main() {
       expect(res.notice, isNotNull);
       expect(res.report.kundaliOverview.contains('Kiran'), true);
     });
+
+    test('Zero-Key Instant Free AI answers follow-up questions live', () async {
+      final mockClient = MockClient((req) async {
+        expect(req.url.toString(), 'https://text.pollinations.ai/openai');
+        return http.Response(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': 'आपकी कुंडली के अनुसार करियर में उन्नति है।'},
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final birth = BirthProfile(
+        id: 'free_1',
+        name: 'Asha',
+        birthDateTime: DateTime(1996, 6, 12, 8, 30),
+        placeName: 'Surat',
+        latitude: 21.1702,
+        longitude: 72.8311,
+      );
+      final chart = KundaliEngine.calculate(birth);
+      final summary = AIProviderService.buildKundaliSummaryMap(chart);
+      final agent = UserAgentProfile(
+        agentId: 'free_1',
+        createdAt: DateTime.now(),
+        language: AppLanguage.hiIN,
+        aiProvider: AIProviderType.gemini,
+        answers: const {'q1_name': 'Asha'},
+        photoPaths: const {},
+        birthProfile: birth,
+        calculatedKundaliSummary: summary,
+        report: AgentReport(
+          kundaliOverview: 'Overview',
+          horoscopeReading: '',
+          palmistryReading: '',
+          faceReading: '',
+          bodySamudrikReading: '',
+          futurePredictions: '',
+          remediesAndGuidance: '',
+          generatedAt: DateTime.now(),
+        ),
+        chatHistory: const [],
+      );
+
+      final ai = AIProviderService(client: mockClient);
+      final reply = await ai.askFollowUp(
+        agent: agent,
+        apiKey: '',
+        question: 'मेरा करियर कैसा रहेगा?',
+      );
+      expect(reply, 'आपकी कुंडली के अनुसार करियर में उन्नति है।');
+    });
+
+    test('Offline smart Kundali analyzer gives distinct answers per topic',
+        () async {
+      final mockClient =
+          MockClient((_) async => http.Response('Offline', 503));
+
+      final birth = BirthProfile(
+        id: 'off_1',
+        name: 'Raj',
+        birthDateTime: DateTime(1995, 8, 15, 10, 30),
+        placeName: 'Rajkot',
+        latitude: 22.3039,
+        longitude: 70.8022,
+      );
+      final chart = KundaliEngine.calculate(birth);
+      final summary = AIProviderService.buildKundaliSummaryMap(chart);
+      final agent = UserAgentProfile(
+        agentId: 'off_1',
+        createdAt: DateTime.now(),
+        language: AppLanguage.hiIN,
+        aiProvider: AIProviderType.gemini,
+        answers: const {'q1_name': 'Raj', 'q6_occupation_type': 'व्यापार'},
+        photoPaths: const {},
+        birthProfile: birth,
+        calculatedKundaliSummary: summary,
+        report: AgentReport(
+          kundaliOverview: 'Overview',
+          horoscopeReading: '',
+          palmistryReading: '',
+          faceReading: '',
+          bodySamudrikReading: '',
+          futurePredictions: '',
+          remediesAndGuidance: '',
+          generatedAt: DateTime.now(),
+        ),
+        chatHistory: const [],
+      );
+
+      final ai = AIProviderService(client: mockClient);
+      final careerReply = await ai.askFollowUp(
+        agent: agent,
+        apiKey: '',
+        question: 'मेरा करियर और नौकरी कैसा रहेगा?',
+      );
+      final marriageReply = await ai.askFollowUp(
+        agent: agent,
+        apiKey: '',
+        question: 'मेरी शादी कब होगी?',
+      );
+
+      expect(careerReply, isNot(equals(marriageReply)));
+      expect(careerReply.contains('शनि'), true);
+      expect(marriageReply.contains('शुक्र'), true);
+    });
   });
 
   group('Gemini Permanent Memory & Cross-Model Reference Tests', () {

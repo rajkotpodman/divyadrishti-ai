@@ -51,8 +51,10 @@ class AIProviderService {
     };
   }
 
-  /// Generates full structured AgentReport via Gemini (auto-model) or any toggled optional model,
-  /// backed by GeminiMemoryService permanent knowledge base.
+  /// Generates full structured AgentReport via:
+  /// 1) Selected AI Provider (Gemini auto-model or optional provider) if key is present
+  /// 2) Free Zero-Key Live AI (Pollinations OpenAI-compatible) if no key yet
+  /// 3) Smart offline Kundali synthesis if offline
   Future<({AgentReport report, String? notice})> generateFullReport({
     required AIProviderType provider,
     required String apiKey,
@@ -65,26 +67,42 @@ class AIProviderService {
     final model = session?.activeModelFor(provider) ??
         (provider == AIProviderType.gemini ? 'auto' : provider.defaultModel);
 
-    if (apiKey.trim().isEmpty) {
-      return (
-        report: _offlineFallbackReport(
-          language: language,
-          answers: answers,
-          photoPaths: photoPaths,
-          kundaliSummary: kundaliSummary,
-          provider: provider,
-        ),
-        notice: null,
-      );
-    }
-
     final prompt = _buildFullReportPrompt(
       language: language,
       answers: answers,
       photoPaths: photoPaths,
       kundaliSummary: kundaliSummary,
-      visionIncluded: provider.supportsVision && photoPaths.isNotEmpty,
+      visionIncluded:
+          apiKey.trim().isNotEmpty && provider.supportsVision && photoPaths.isNotEmpty,
     );
+
+    final sysPrompt =
+        '${GeminiMemoryService.fullAppKnowledgeBase}\n'
+        'You are DivyaDrishti AI, an expert Vedic Astrologer (Jyotish), Palmist (Hastarekha), and Samudrik Shastra master. '
+        'Respond strictly in ${language.nativeName} (${language.englishName}, ${language.localeCode}) using valid JSON with keys: '
+        'kundaliOverview, horoscopeReading, palmistryReading, faceReading, bodySamudrikReading, futurePredictions, remediesAndGuidance.';
+
+    if (apiKey.trim().isEmpty) {
+      try {
+        final freeRaw = await _callZeroKeyFreeAI(sysPrompt, prompt);
+        final parsed = _parseReportJson(freeRaw, language, kundaliSummary);
+        return (
+          report: parsed,
+          notice: 'Generated via Instant Free AI (add Gemini API key for Vision & full control).',
+        );
+      } catch (_) {
+        return (
+          report: _offlineFallbackReport(
+            language: language,
+            answers: answers,
+            photoPaths: photoPaths,
+            kundaliSummary: kundaliSummary,
+            provider: provider,
+          ),
+          notice: null,
+        );
+      }
+    }
 
     String? notice;
     final imageFiles = <({String label, String path})>[];
@@ -98,12 +116,6 @@ class AIProviderService {
       notice =
           '${provider.displayName} is text-only; photos were summarized structurally from permanent memory.';
     }
-
-    final sysPrompt =
-        '${GeminiMemoryService.fullAppKnowledgeBase}\n'
-        'You are DivyaDrishti AI, an expert Vedic Astrologer (Jyotish), Palmist (Hastarekha), and Samudrik Shastra master. '
-        'Respond strictly in ${language.nativeName} (${language.englishName}, ${language.localeCode}) using valid JSON with keys: '
-        'kundaliOverview, horoscopeReading, palmistryReading, faceReading, bodySamudrikReading, futurePredictions, remediesAndGuidance.';
 
     try {
       final rawText = await _dispatchProviderCall(
@@ -133,7 +145,10 @@ class AIProviderService {
     }
   }
 
-  /// Answers follow-up questions using Gemini Permanent Memory (even when another model is toggled ON).
+  /// Answers follow-up questions using:
+  /// 1) Active AI Provider (Gemini / Groq / DeepSeek / OpenRouter etc.) if key is set
+  /// 2) Instant Free Live AI (Pollinations) if no key is set yet
+  /// 3) Smart question-aware Kundali analyzer if offline
   Future<String> askFollowUp({
     required UserAgentProfile agent,
     required String apiKey,
@@ -141,10 +156,6 @@ class AIProviderService {
     required String question,
   }) async {
     final activeProvider = session?.selectedProvider ?? agent.aiProvider;
-    if (apiKey.trim().isEmpty) {
-      return _offlineFollowUpAnswer(agent, question, activeProvider);
-    }
-
     final permanentContext = GeminiMemoryService.buildCrossModelContext(agent);
     final historySnippet = agent.chatHistory
         .reversed
@@ -163,8 +174,21 @@ $historySnippet
 User Question:
 $question
 
-Respond empathetically, clearly, and practically in ${agent.language.nativeName} (${agent.language.englishName}, ${agent.language.localeCode}).
+Respond empathetically, clearly, and practically in ${agent.language.nativeName} (${agent.language.englishName}, ${agent.language.localeCode}). Give specific insights based on their Kundali, Dasha, family, profession, and question—never generic filler.
 ''';
+
+    final systemPrompt =
+        'You are the user\'s dedicated Personal Kundali & Life Guidance AI Agent (DivyaDrishti AI). '
+        'You have permanent memory of the user\'s full Kundali, 35+ answers, and photos. '
+        'Always reply in ${agent.language.nativeName} (${agent.language.localeCode}).';
+
+    if (apiKey.trim().isEmpty) {
+      try {
+        return await _callZeroKeyFreeAI(systemPrompt, userPrompt);
+      } catch (_) {
+        return _smartKundaliFollowUp(agent, question, activeProvider);
+      }
+    }
 
     final model = session?.activeModelFor(activeProvider) ??
         (activeProvider == AIProviderType.gemini
@@ -176,15 +200,46 @@ Respond empathetically, clearly, and practically in ${agent.language.nativeName}
         provider: activeProvider,
         model: model,
         apiKey: apiKey.trim(),
-        systemPrompt:
-            'You are the user\'s dedicated Personal Kundali & Life Guidance AI Agent (DivyaDrishti AI). '
-            'You have permanent memory of the user\'s full Kundali, 35+ answers, and photos. '
-            'Always reply in ${agent.language.nativeName} (${agent.language.localeCode}).',
+        systemPrompt: systemPrompt,
         userPrompt: userPrompt,
       );
     } catch (e) {
-      return '${_offlineFollowUpAnswer(agent, question, activeProvider)}\n\n($e)';
+      // Try zero-key free AI before falling back to local smart analyzer
+      try {
+        return await _callZeroKeyFreeAI(systemPrompt, userPrompt);
+      } catch (_) {
+        return '${_smartKundaliFollowUp(agent, question, activeProvider)}\n\n(Provider note: $e)';
+      }
     }
+  }
+
+  /// Zero-key free AI endpoint (Pollinations OpenAI-compatible) so chat works immediately out of the box
+  Future<String> _callZeroKeyFreeAI(
+    String systemPrompt,
+    String userPrompt,
+  ) async {
+    final resp = await _client
+        .post(
+          Uri.parse('https://text.pollinations.ai/openai'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'model': 'openai',
+            'messages': [
+              {'role': 'system', 'content': systemPrompt},
+              {'role': 'user', 'content': userPrompt},
+            ],
+          }),
+        )
+        .timeout(const Duration(seconds: 25));
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw Exception('Free AI HTTP ${resp.statusCode}');
+    }
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final choices = data['choices'] as List<dynamic>;
+    final text = (choices.first['message']['content'] as String).trim();
+    if (text.isEmpty) throw Exception('Empty free AI response');
+    return text;
   }
 
   Future<String> _dispatchProviderCall({
@@ -550,28 +605,112 @@ Return ONLY valid JSON with these exact 7 string fields:
     );
   }
 
-  String _offlineFollowUpAnswer(
+  /// Question-aware offline Kundali analyzer (never returns the exact same generic answer)
+  String _smartKundaliFollowUp(
     UserAgentProfile agent,
     String question,
     AIProviderType activeProvider,
   ) {
+    final q = question.toLowerCase();
+    final planets =
+        (agent.calculatedKundaliSummary['planets'] as Map<String, dynamic>?) ??
+            {};
     final lagna = agent.calculatedKundaliSummary['lagna'] ?? '';
     final rashi = agent.calculatedKundaliSummary['moon_rashi'] ?? '';
     final dasha = agent.calculatedKundaliSummary['current_dasha'] ?? '';
+
+    final isCareer = q.contains('job') ||
+        q.contains('career') ||
+        q.contains('business') ||
+        q.contains('work') ||
+        q.contains('નૌકરી') ||
+        q.contains('ધંધો') ||
+        q.contains('नौकरी') ||
+        q.contains('करियर') ||
+        q.contains('व्यापार') ||
+        q.contains('काम');
+    final isMarriage = q.contains('marriage') ||
+        q.contains('love') ||
+        q.contains('wife') ||
+        q.contains('husband') ||
+        q.contains('shaadi') ||
+        q.contains('लग्न') ||
+        q.contains('शादी') ||
+        q.contains('પત્ની') ||
+        q.contains('લગ્ન');
+    final isMoney = q.contains('money') ||
+        q.contains('wealth') ||
+        q.contains('income') ||
+        q.contains('paisa') ||
+        q.contains('पैसा') ||
+        q.contains('धन') ||
+        q.contains('આવક') ||
+        q.contains('પૈસા');
+    final isHealth = q.contains('health') ||
+        q.contains('bimari') ||
+        q.contains('स्वास्थ्य') ||
+        q.contains('बीमारी') ||
+        q.contains('આરોગ્ય');
+
     if (agent.language == AppLanguage.hiIN) {
-      return 'आपकी स्थायी कुंडली मेमोरी (${agent.displayName} • ${activeProvider.displayName}) के अनुसार:\n'
-          '• लग्न: $lagna | राशि: $rashi\n'
-          '• वर्तमान दशा: $dasha\n\n'
-          'आपके प्रश्न "$question" के लिए: वर्तमान दशा और आपकी पारिवारिक व आर्थिक जानकारी के आधार पर धैर्यपूर्वक योजना बनाने से उत्तम परिणाम प्राप्त होंगे।';
+      if (isCareer) {
+        return 'करियर व व्यवसाय विश्लेषण (${agent.displayName}):\n'
+            '• लग्न: $lagna | वर्तमान दशा: $dasha\n'
+            '• शनि (कर्म भाव कारक): ${planets['Saturn'] ?? '-'}\n'
+            '• बुध (व्यापार/बुद्धि): ${planets['Mercury'] ?? '-'}\n'
+            'आपके वर्तमान कार्य (${agent.answers['q6_occupation_type'] ?? '-'}) में $dasha के दौरान लगातार मेहनत और नई स्किल सीखने से उन्नति के प्रबल योग हैं।';
+      }
+      if (isMarriage) {
+        return 'विवाह एवं पारिवारिक विश्लेषण (${agent.displayName}):\n'
+            '• चंद्र राशि: $rashi | शुक्र (विवाह कारक): ${planets['Venus'] ?? '-'}\n'
+            '• मंगल स्थिति: ${planets['Mars'] ?? '-'}\n'
+            '• वैवाहिक स्थिति: ${agent.answers['q12_marital_status'] ?? '-'}\n'
+            'शुक्र व गुरु की स्थिति पारिवारिक सामंजस्य और जीवनसाथी के सहयोग को दर्शाती है।';
+      }
+      if (isMoney) {
+        return 'धन, संपत्ति व आय विश्लेषण (${agent.displayName}):\n'
+            '• गुरु (धन कारक): ${planets['Jupiter'] ?? '-'}\n'
+            '• कुल संपत्ति विवरण: ${agent.answers['q21_total_net_worth'] ?? '-'}\n'
+            '• मासिक खर्च: ${agent.answers['q22_monthly_expense'] ?? '-'}\n'
+            '$dasha अवधि में नियमित बचत और सुरक्षित निवेश से आर्थिक स्थिरता मजबूत होगी।';
+      }
+      if (isHealth) {
+        return 'स्वास्थ्य विश्लेषण (${agent.displayName}):\n'
+            '• सूर्य (जीवन शक्ति): ${planets['Sun'] ?? '-'}\n'
+            '• चंद्र (मन/स्वास्थ्य): ${planets['Moon'] ?? '-'}\n'
+            '• ऊंचाई/वजन: ${agent.answers['q27_height'] ?? '-'} / ${agent.answers['q28_weight'] ?? '-'} kg\n'
+            'नियमित दिनचर्या, प्राणायाम और संतुलित आहार आपके लिए अत्यंत लाभकारी रहेगा।';
+      }
+      return '${agent.displayName} की कुंडली ($lagna लग्न, $rashi राशि, $dasha) के अनुसार आपके प्रश्न "$question" के लिए:\n'
+          '• सूर्य: ${planets['Sun'] ?? '-'}\n• गुरु: ${planets['Jupiter'] ?? '-'}\n'
+          'वर्तमान दशा में धैर्य और स्पष्ट निर्णय से आपको सकारात्मक परिणाम मिलेंगे। (लाइव AI उत्तर के लिए इंटरनेट चालू रखें या API Key जोड़ें।)';
     }
+
     if (agent.language == AppLanguage.guIN) {
-      return 'તમારી કાયમી કુંડળી મેમરી (${agent.displayName} • ${activeProvider.displayName}) મુજબ:\n'
-          '• લગ્ન: $lagna | રાશિ: $rashi\n'
-          '• વર્તમાન દશા: $dasha\n\n'
-          'તમારા પ્રશ્ન "$question" માટે: વર્તમાન દશા અને તમારી પારિવારિક/આર્થિક વિગતો જોતાં ધીરજપૂર્વક આયોજન કરવાથી સારા પરિણામ મળશે.';
+      if (isCareer) {
+        return 'કારકિર્દી અને ધંધાનું વિશ્લેષણ (${agent.displayName}):\n'
+            '• લગ્ન: $lagna | વર્તમાન દશા: $dasha\n'
+            '• શનિ: ${planets['Saturn'] ?? '-'}\n• બુધ: ${planets['Mercury'] ?? '-'}\n'
+            '$dasha સમયગાળામાં તમારા કામ (${agent.answers['q6_occupation_type'] ?? '-'}) માં સતત પ્રયાસથી પ્રગતિ થશે.';
+      }
+      if (isMarriage) {
+        return 'લગ્ન અને પરિવાર વિશ્લેષણ (${agent.displayName}):\n'
+            '• શુક્ર: ${planets['Venus'] ?? '-'} | મંગળ: ${planets['Mars'] ?? '-'}\n'
+            '• રાશિ: $rashi | દશા: $dasha';
+      }
+      return '${agent.displayName} ની કુંડળી ($lagna લગ્ન, $rashi રાશિ, $dasha) મુજબ "$question" માટે:\n'
+          '• ગુરુ: ${planets['Jupiter'] ?? '-'}\n• શનિ: ${planets['Saturn'] ?? '-'}\n'
+          'વર્તમાન દશામાં આયોજનપૂર્વક આગળ વધવાથી શુભ પરિણામ મળશે.';
     }
-    return 'From your permanent memory (${agent.displayName} • ${activeProvider.displayName}) — '
-        'Lagna: $lagna, Moon Rashi: $rashi, Active Dasha: $dasha — '
-        'steady planning aligns well with your current period regarding: "$question".';
+
+    if (isCareer) {
+      return 'Career & Business Reading for ${agent.displayName}:\n'
+          '• Lagna: $lagna | Active Dasha: $dasha\n'
+          '• Saturn: ${planets['Saturn'] ?? '-'} | Mercury: ${planets['Mercury'] ?? '-'}\n'
+          'Steady effort in ${agent.answers['q6_occupation_type'] ?? 'your work'} is favored during $dasha.';
+    }
+    return 'Kundali Reading for ${agent.displayName} ($lagna Lagna, $rashi Moon, $dasha) on "$question":\n'
+        '• Sun: ${planets['Sun'] ?? '-'} | Jupiter: ${planets['Jupiter'] ?? '-'}\n'
+        'Keep internet active or connect your Gemini/Groq API key in AI Settings for full live AI responses.';
   }
 }

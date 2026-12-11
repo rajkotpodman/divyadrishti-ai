@@ -103,6 +103,8 @@ class _AgentChatScreenState extends State<AgentChatScreen> {
   Widget build(BuildContext context) {
     final lang = widget.agent.language;
     final messages = widget.agent.chatHistory;
+    final activeProvider = widget.session?.selectedProvider ?? widget.agent.aiProvider;
+    final hasKey = widget.apiKey.trim().isNotEmpty;
 
     return Column(
       children: [
@@ -112,7 +114,7 @@ class _AgentChatScreenState extends State<AgentChatScreen> {
             children: [
               Expanded(
                 child: Text(
-                  '${widget.agent.displayName} • ${widget.agent.aiProvider.displayName}',
+                  '${widget.agent.displayName} • ${hasKey ? activeProvider.displayName : "Instant Free AI (${activeProvider.id.toUpperCase()})"}',
                   style: Theme.of(context).textTheme.labelLarge,
                 ),
               ),

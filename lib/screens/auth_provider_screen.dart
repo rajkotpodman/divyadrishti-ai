@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../data/app_strings.dart';
 import '../models/agent_models.dart';
 import '../services/auth_session_service.dart';
@@ -25,15 +27,118 @@ class AuthProviderScreen extends StatefulWidget {
   State<AuthProviderScreen> createState() => _AuthProviderScreenState();
 }
 
-class _AuthProviderScreenState extends State<AuthProviderScreen> {
+class _AuthProviderScreenState extends State<AuthProviderScreen>
+    with WidgetsBindingObserver {
   final AuthSessionService _authService = AuthSessionService();
   late AuthSession _session;
   bool _signingIn = false;
+  AIProviderType? _awaitingClipboardProvider;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _session = widget.initialSession;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _awaitingClipboardProvider != null) {
+      _tryAutoCaptureClipboardKey(_awaitingClipboardProvider!);
+    }
+  }
+
+  Future<void> _tryAutoCaptureClipboardKey(AIProviderType provider) async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (text.isEmpty) return;
+
+    final matches = (provider == AIProviderType.gemini && text.startsWith('AIza')) ||
+        (provider == AIProviderType.groq && text.startsWith('gsk_')) ||
+        (provider == AIProviderType.openrouter && text.startsWith('sk-or-')) ||
+        (provider == AIProviderType.deepseek && text.startsWith('sk-')) ||
+        (provider == AIProviderType.huggingface && text.startsWith('hf_')) ||
+        text.length >= 24;
+
+    if (matches && mounted) {
+      final keys = Map<String, String>.from(_session.apiKeys);
+      keys[provider.id] = text;
+      final updated = _session.copyWith(
+        apiKeys: keys,
+        selectedProvider: provider,
+      );
+      await AuthSessionService.saveSession(updated);
+      if (!mounted) return;
+      setState(() {
+        _session = updated;
+        _awaitingClipboardProvider = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${provider.displayName} key connected!')),
+      );
+    }
+  }
+
+  Future<void> _openProviderKeyPortal(AIProviderType provider) async {
+    const urls = {
+      AIProviderType.gemini: 'https://aistudio.google.com/app/apikey',
+      AIProviderType.openrouter: 'https://openrouter.ai/keys',
+      AIProviderType.groq: 'https://console.groq.com/keys',
+      AIProviderType.deepseek: 'https://platform.deepseek.com/api_keys',
+      AIProviderType.cerebras: 'https://cloud.cerebras.ai/',
+      AIProviderType.mistral: 'https://console.mistral.ai/api-keys/',
+      AIProviderType.huggingface: 'https://huggingface.co/settings/tokens',
+    };
+    _awaitingClipboardProvider = provider;
+    await launchUrl(
+      Uri.parse(urls[provider]!),
+      mode: LaunchMode.externalApplication,
+    );
+  }
+
+  Future<void> _promptPasteKey(AIProviderType provider) async {
+    final ctrl = TextEditingController(text: _session.apiKeys[provider.id] ?? '');
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${provider.displayName} Key'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            hintText: 'Paste API key (optional for Vision/Pro)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (saved != null) {
+      final keys = Map<String, String>.from(_session.apiKeys);
+      if (saved.isEmpty) {
+        keys.remove(provider.id);
+      } else {
+        keys[provider.id] = saved;
+      }
+      final updated = _session.copyWith(apiKeys: keys);
+      await AuthSessionService.saveSession(updated);
+      if (mounted) setState(() => _session = updated);
+    }
   }
 
   Future<({String email, String displayName, String token})> _performGooglePick(
@@ -282,18 +387,42 @@ class _AuthProviderScreenState extends State<AuthProviderScreen> {
                 .colorScheme
                 .primaryContainer
                 .withValues(alpha: 0.4),
-            child: SwitchListTile(
-              secondary: const Icon(Icons.auto_awesome, color: Color(0xFFD96B16)),
-              title: const Text(
-                'Google Gemini (Default • Auto Model)',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text(
-                'Account: ${_session.providerGoogleAccounts['gemini'] ?? _session.userEmail}\n'
-                'Permanent Memory & Full App Knowledge Active',
-              ),
-              value: _session.geminiEnabled,
-              onChanged: (v) => _toggleProvider(AIProviderType.gemini, v),
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary:
+                      const Icon(Icons.auto_awesome, color: Color(0xFFD96B16)),
+                  title: const Text(
+                    'Google Gemini (Default • Auto Model)',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(
+                    'Account: ${_session.providerGoogleAccounts['gemini'] ?? _session.userEmail}\n'
+                    '${(_session.apiKeys['gemini']?.isNotEmpty ?? false) ? "Gemini Live Key Connected" : "Instant Free AI Active (Tap key to connect Gemini Vision)"}',
+                  ),
+                  value: _session.geminiEnabled,
+                  onChanged: (v) => _toggleProvider(AIProviderType.gemini, v),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            _openProviderKeyPortal(AIProviderType.gemini),
+                        icon: const Icon(Icons.open_in_browser, size: 16),
+                        label: const Text('Get Free Key'),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        onPressed: () => _promptPasteKey(AIProviderType.gemini),
+                        icon: const Icon(Icons.vpn_key, size: 16),
+                        label: const Text('Paste Key'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 12),
@@ -373,6 +502,16 @@ class _AuthProviderScreenState extends State<AuthProviderScreen> {
                               await AuthSessionService.saveSession(updated);
                               if (mounted) setState(() => _session = updated);
                             },
+                          ),
+                          IconButton(
+                            tooltip: 'Connect Key',
+                            icon: Icon(
+                              (_session.apiKeys[provider.id]?.isNotEmpty ?? false)
+                                  ? Icons.verified
+                                  : Icons.vpn_key_outlined,
+                              size: 20,
+                            ),
+                            onPressed: () => _promptPasteKey(provider),
                           ),
                         ],
                       ),
