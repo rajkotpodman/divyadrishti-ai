@@ -388,6 +388,7 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
                     ? AgentChatScreen(
                         agent: active,
                         apiKey: widget.session.activeApiKey,
+                        session: widget.session,
                         onAgentUpdated: _updateAgent,
                       )
                     : const SizedBox.shrink(),

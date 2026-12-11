@@ -104,7 +104,7 @@ void main() {
       final lang = await AuthSessionService.loadSavedLanguage();
       expect(lang, AppLanguage.guIN);
 
-      final session = AuthSession(
+      final session = AuthSession.empty().copyWith(
         isSignedIn: true,
         userEmail: 'test@example.com',
         userDisplayName: 'Test User',

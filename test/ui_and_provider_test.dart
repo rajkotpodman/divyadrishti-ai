@@ -17,19 +17,23 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Mocked HTTP AIProviderService Tests (Gemini, Groq, DeepSeek)', () {
-    final sampleBirth = BirthProfile(
-      id: 'mock_1',
-      name: 'Kiran',
-      birthDateTime: DateTime(1994, 2, 29, 0, 15),
-      placeName: 'London, UK',
-      latitude: 51.5072,
-      longitude: -0.1276,
-      timezoneOffsetHours: 0.0,
-    );
-
-    test('Gemini mocked response parses all 7 report sections', () async {
+    test('Gemini mocked response auto-discovers model & parses all 7 report sections', () async {
       final mockClient = MockClient((req) async {
         expect(req.url.host, 'generativelanguage.googleapis.com');
+        if (req.method == 'GET' && req.url.path.endsWith('/v1beta/models')) {
+          return http.Response(
+            jsonEncode({
+              'models': [
+                {
+                  'name': 'models/gemini-auto-discovered-flash',
+                  'supportedGenerationMethods': ['generateContent'],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        expect(req.url.path.contains('gemini-auto-discovered-flash'), true);
         return http.Response(
           jsonEncode({
             'candidates': [
@@ -56,7 +60,16 @@ void main() {
         );
       });
 
-      final chart = KundaliEngine.calculate(sampleBirth);
+      final proxyBirth = BirthProfile(
+        id: 'proxy_1',
+        name: 'Kiran',
+        birthDateTime: DateTime(1994, 2, 29, 0, 15),
+        placeName: 'London, UK',
+        latitude: 51.5072,
+        longitude: -0.1276,
+        timezoneOffsetHours: 0.0,
+      );
+      final chart = KundaliEngine.calculate(proxyBirth);
       final summary = AIProviderService.buildKundaliSummaryMap(chart);
       final ai = AIProviderService(client: mockClient);
 
@@ -99,7 +112,16 @@ void main() {
         );
       });
 
-      final chart = KundaliEngine.calculate(sampleBirth);
+      final proxyBirth = BirthProfile(
+        id: 'proxy_1',
+        name: 'Kiran',
+        birthDateTime: DateTime(1994, 2, 29, 0, 15),
+        placeName: 'London, UK',
+        latitude: 51.5072,
+        longitude: -0.1276,
+        timezoneOffsetHours: 0.0,
+      );
+      final chart = KundaliEngine.calculate(proxyBirth);
       final summary = AIProviderService.buildKundaliSummaryMap(chart);
       final ai = AIProviderService(client: mockClient);
 
@@ -123,7 +145,16 @@ void main() {
         return http.Response('Internal Server Error', 500);
       });
 
-      final chart = KundaliEngine.calculate(sampleBirth);
+      final proxyBirth = BirthProfile(
+        id: 'proxy_1',
+        name: 'Kiran',
+        birthDateTime: DateTime(1994, 2, 29, 0, 15),
+        placeName: 'London, UK',
+        latitude: 51.5072,
+        longitude: -0.1276,
+        timezoneOffsetHours: 0.0,
+      );
+      final chart = KundaliEngine.calculate(proxyBirth);
       final summary = AIProviderService.buildKundaliSummaryMap(chart);
       final ai = AIProviderService(client: mockClient);
 
@@ -230,7 +261,64 @@ void main() {
       expect(confirmed, AppLanguage.hiIN);
     });
 
-    testWidgets('AuthProviderScreen switches AI providers and shows DeepSeek note',
+    test('Option A Backend Proxy routes Gemini with model=auto and Bearer token', () async {
+      final mockClient = MockClient((req) async {
+        expect(req.url.toString(), 'https://proxy.example.com/api/ai/generate');
+        expect(req.headers['Authorization'], 'Bearer tok_abc');
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        expect(body['provider'], 'gemini');
+        expect(body['model'], 'auto');
+        return http.Response(
+          jsonEncode({
+            'text': jsonEncode({
+              'kundaliOverview': 'Proxy Overview',
+              'horoscopeReading': 'Proxy Horoscope',
+              'palmistryReading': 'Proxy Palm',
+              'faceReading': 'Proxy Face',
+              'bodySamudrikReading': 'Proxy Body',
+              'futurePredictions': 'Proxy Future',
+              'remediesAndGuidance': 'Proxy Remedies',
+            }),
+          }),
+          200,
+        );
+      });
+
+      final session = AuthSession.empty().copyWith(
+        isSignedIn: true,
+        backendProxyUrl: 'https://proxy.example.com',
+        sessionToken: 'tok_abc',
+      );
+      expect(session.isProxyActive, true);
+      expect(AIProviderType.gemini.isCompulsory, true);
+      expect(session.activeModelFor(AIProviderType.gemini), 'auto');
+
+      final proxyBirth = BirthProfile(
+        id: 'proxy_1',
+        name: 'Kiran',
+        birthDateTime: DateTime(1994, 2, 29, 0, 15),
+        placeName: 'London, UK',
+        latitude: 51.5072,
+        longitude: -0.1276,
+        timezoneOffsetHours: 0.0,
+      );
+      final chart = KundaliEngine.calculate(proxyBirth);
+      final summary = AIProviderService.buildKundaliSummaryMap(chart);
+      final ai = AIProviderService(client: mockClient);
+
+      final res = await ai.generateFullReport(
+        provider: AIProviderType.gemini,
+        apiKey: '',
+        session: session,
+        language: AppLanguage.enIN,
+        answers: const {'q1_name': 'Kiran'},
+        photoPaths: const {},
+        kundaliSummary: summary,
+      );
+      expect(res.report.kundaliOverview, 'Proxy Overview');
+    });
+
+    testWidgets('AuthProviderScreen keeps Gemini compulsory & enables optional DeepSeek',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       AuthSession? completed;
@@ -244,7 +332,29 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('DEEPSEEK'));
+      expect(find.text('Google Gemini (Default & Compulsory)'), findsOneWidget);
+
+      // Enable optional DeepSeek provider
+      await tester.scrollUntilVisible(
+        find.text('DeepSeek AI'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(find.text('DeepSeek AI'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('DeepSeek AI'));
+      await tester.pumpAndSettle();
+
+      // Switch active controller chip to DeepSeek AI
+      final dsChip = find.widgetWithText(ChoiceChip, 'DeepSeek AI');
+      await tester.scrollUntilVisible(
+        dsChip,
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(dsChip);
+      await tester.pumpAndSettle();
+      await tester.tap(dsChip);
       await tester.pumpAndSettle();
       expect(find.textContaining('DeepSeek is text-only'), findsOneWidget);
 
@@ -259,6 +369,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(completed?.isSignedIn, true);
       expect(completed?.selectedProvider, AIProviderType.deepseek);
+      expect(completed?.isProviderEnabled(AIProviderType.gemini), true);
     });
 
     testWidgets('Full app bootstrap -> HomeShell -> switches tabs & chart styles',

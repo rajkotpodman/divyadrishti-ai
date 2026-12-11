@@ -50,23 +50,28 @@ class AIProviderService {
     };
   }
 
-  /// Generates the full structured AgentReport via Gemini, Groq, DeepSeek, or offline fallback
+  /// Generates full structured AgentReport via Option A Proxy, Direct Providers (with auto-Gemini), or offline fallback
   Future<({AgentReport report, String? notice})> generateFullReport({
     required AIProviderType provider,
     required String apiKey,
+    AuthSession? session,
     required AppLanguage language,
     required Map<String, String> answers,
     required Map<String, String> photoPaths,
     required Map<String, dynamic> kundaliSummary,
   }) async {
-    if (apiKey.trim().isEmpty) {
+    final useProxy = session?.isProxyActive ?? false;
+    final model = session?.activeModelFor(provider) ??
+        (provider == AIProviderType.gemini ? 'auto' : provider.defaultModel);
+
+    if (!useProxy && apiKey.trim().isEmpty) {
       return (
         report: _offlineFallbackReport(
           language: language,
           answers: answers,
           photoPaths: photoPaths,
           kundaliSummary: kundaliSummary,
-          reason: 'Offline / Demo mode active (no API key configured).',
+          reason: 'Offline / Demo mode active (no proxy session or API key).',
         ),
         notice: null,
       );
@@ -93,12 +98,16 @@ class AIProviderService {
           '${provider.displayName} is text-only; photos were summarized structurally without vision.';
     }
 
+    const sysPrompt =
+        'You are DivyaDrishti AI, an expert Vedic Astrologer (Jyotish), Palmist (Hastarekha), and Samudrik Shastra (Face & Body reading) master. Return valid JSON with keys: kundaliOverview, horoscopeReading, palmistryReading, faceReading, bodySamudrikReading, futurePredictions, remediesAndGuidance.';
+
     try {
-      final rawText = await _callProvider(
+      final rawText = await _dispatchProviderCall(
         provider: provider,
+        model: model,
         apiKey: apiKey.trim(),
-        systemPrompt:
-            'You are DivyaDrishti AI, an expert Vedic Astrologer (Jyotish), Palmist (Hastarekha), and Samudrik Shastra (Face & Body reading) master. Respond strictly in ${language.englishName} (${language.localeCode}) using valid JSON with keys: kundaliOverview, horoscopeReading, palmistryReading, faceReading, bodySamudrikReading, futurePredictions, remediesAndGuidance.',
+        session: session,
+        systemPrompt: '$sysPrompt Respond in ${language.englishName} (${language.localeCode}).',
         userPrompt: prompt,
         images: imageFiles,
       );
@@ -106,6 +115,28 @@ class AIProviderService {
       final parsed = _parseReportJson(rawText, language, kundaliSummary);
       return (report: parsed, notice: notice);
     } catch (e) {
+      // If an optional provider fails and compulsory Gemini key is available, fall back to Gemini
+      final geminiKey = session?.apiKeys[AIProviderType.gemini.id] ?? '';
+      if (provider != AIProviderType.gemini && (useProxy || geminiKey.isNotEmpty)) {
+        try {
+          final fallbackRaw = await _dispatchProviderCall(
+            provider: AIProviderType.gemini,
+            model: 'auto',
+            apiKey: geminiKey,
+            session: session,
+            systemPrompt: '$sysPrompt Respond in ${language.englishName} (${language.localeCode}).',
+            userPrompt: prompt,
+            images: imageFiles,
+          );
+          final parsed = _parseReportJson(fallbackRaw, language, kundaliSummary);
+          return (
+            report: parsed,
+            notice:
+                'Switched automatically to compulsory Gemini because ${provider.displayName} failed: $e',
+          );
+        } catch (_) {}
+      }
+
       return (
         report: _offlineFallbackReport(
           language: language,
@@ -114,18 +145,21 @@ class AIProviderService {
           kundaliSummary: kundaliSummary,
           reason: 'AI API fallback triggered: $e',
         ),
-        notice: 'Used local fallback report because ${provider.displayName} returned an error: $e',
+        notice:
+            'Used local fallback report because ${provider.displayName} returned an error: $e',
       );
     }
   }
 
-  /// Answers follow-up questions using the stored UserAgentProfile context
+  /// Answers follow-up questions using stored UserAgentProfile context
   Future<String> askFollowUp({
     required UserAgentProfile agent,
     required String apiKey,
+    AuthSession? session,
     required String question,
   }) async {
-    if (apiKey.trim().isEmpty) {
+    final useProxy = session?.isProxyActive ?? false;
+    if (!useProxy && apiKey.trim().isEmpty) {
       return _offlineFollowUpAnswer(agent, question);
     }
 
@@ -156,10 +190,17 @@ $question
 Respond empathetically, clearly, and practically in ${agent.language.englishName} (${agent.language.localeCode}). Reference the user's Lagna, Rashi, Nakshatra, Dasha, family/financial context, and Palmistry/Samudrik notes where relevant.
 ''';
 
+    final model = session?.activeModelFor(agent.aiProvider) ??
+        (agent.aiProvider == AIProviderType.gemini
+            ? 'auto'
+            : agent.aiProvider.defaultModel);
+
     try {
-      return await _callProvider(
+      return await _dispatchProviderCall(
         provider: agent.aiProvider,
+        model: model,
         apiKey: apiKey.trim(),
+        session: session,
         systemPrompt:
             'You are the user\'s dedicated Personal Kundali & Life Guidance AI Agent (DivyaDrishti AI). Always answer in ${agent.language.englishName} (${agent.language.localeCode}).',
         userPrompt: userPrompt,
@@ -169,45 +210,184 @@ Respond empathetically, clearly, and practically in ${agent.language.englishName
     }
   }
 
-  Future<String> _callProvider({
+  Future<String> _dispatchProviderCall({
     required AIProviderType provider,
+    required String model,
     required String apiKey,
+    AuthSession? session,
     required String systemPrompt,
     required String userPrompt,
     List<({String label, String path})> images = const [],
   }) async {
+    if (session != null && session.isProxyActive) {
+      return _callBackendProxy(
+        proxyBaseUrl: session.backendProxyUrl,
+        sessionToken: session.sessionToken,
+        provider: provider,
+        model: model,
+        systemPrompt: systemPrompt,
+        userPrompt: userPrompt,
+        images: images,
+      );
+    }
+
     switch (provider) {
       case AIProviderType.gemini:
-        return _callGemini(apiKey, systemPrompt, userPrompt, images);
-      case AIProviderType.deepseek:
+        return _callGeminiAuto(apiKey, systemPrompt, userPrompt, images);
+      case AIProviderType.openrouter:
         return _callOpenAICompatible(
-          url: 'https://api.deepseek.com/chat/completions',
-          model: provider.defaultModel,
+          url: 'https://openrouter.ai/api/v1/chat/completions',
+          model: model,
           apiKey: apiKey,
           systemPrompt: systemPrompt,
           userPrompt: userPrompt,
-          images: const [],
+          images: images,
+          extraHeaders: const {
+            'HTTP-Referer': 'https://github.com/rajkotpodman/divyadrishti-ai',
+            'X-Title': 'DivyaDrishti AI',
+          },
         );
       case AIProviderType.groq:
         return _callOpenAICompatible(
           url: 'https://api.groq.com/openai/v1/chat/completions',
-          model: provider.defaultModel,
+          model: model,
           apiKey: apiKey,
           systemPrompt: systemPrompt,
           userPrompt: userPrompt,
           images: images,
         );
+      case AIProviderType.deepseek:
+        return _callOpenAICompatible(
+          url: 'https://api.deepseek.com/chat/completions',
+          model: model,
+          apiKey: apiKey,
+          systemPrompt: systemPrompt,
+          userPrompt: userPrompt,
+          images: const [],
+        );
+      case AIProviderType.cerebras:
+        return _callOpenAICompatible(
+          url: 'https://api.cerebras.ai/v1/chat/completions',
+          model: model,
+          apiKey: apiKey,
+          systemPrompt: systemPrompt,
+          userPrompt: userPrompt,
+          images: const [],
+        );
+      case AIProviderType.mistral:
+        return _callOpenAICompatible(
+          url: 'https://api.mistral.ai/v1/chat/completions',
+          model: model,
+          apiKey: apiKey,
+          systemPrompt: systemPrompt,
+          userPrompt: userPrompt,
+          images: images,
+        );
+      case AIProviderType.huggingface:
+        return _callOpenAICompatible(
+          url: 'https://router.huggingface.co/v1/chat/completions',
+          model: model,
+          apiKey: apiKey,
+          systemPrompt: systemPrompt,
+          userPrompt: userPrompt,
+          images: const [],
+        );
     }
   }
 
-  Future<String> _callGemini(
+  /// Option A: Calls the Backend Proxy with Google session token (no API keys stored in APK!)
+  Future<String> _callBackendProxy({
+    required String proxyBaseUrl,
+    required String sessionToken,
+    required AIProviderType provider,
+    required String model,
+    required String systemPrompt,
+    required String userPrompt,
+    List<({String label, String path})> images = const [],
+  }) async {
+    final cleanBase = proxyBaseUrl.endsWith('/')
+        ? proxyBaseUrl.substring(0, proxyBaseUrl.length - 1)
+        : proxyBaseUrl;
+
+    final encodedImages = <Map<String, String>>[];
+    if (!kIsWeb) {
+      for (final img in images) {
+        final f = File(img.path);
+        if (await f.exists()) {
+          encodedImages.add({
+            'label': img.label,
+            'mimeType': 'image/jpeg',
+            'data': base64Encode(await f.readAsBytes()),
+          });
+        }
+      }
+    }
+
+    final resp = await _client.post(
+      Uri.parse('$cleanBase/api/ai/generate'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $sessionToken',
+      },
+      body: jsonEncode({
+        'provider': provider.id,
+        'model': provider == AIProviderType.gemini ? 'auto' : model,
+        'systemPrompt': systemPrompt,
+        'userPrompt': userPrompt,
+        'images': encodedImages,
+      }),
+    );
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw Exception('Proxy HTTP ${resp.statusCode}: ${resp.body}');
+    }
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    return (data['text'] as String).trim();
+  }
+
+  /// Dynamically discovers available Gemini models via `/v1beta/models` (no hardcoded Gemini model!)
+  Future<String> _discoverGeminiModel(String apiKey) async {
+    try {
+      final listUri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey',
+      );
+      final resp = await _client.get(listUri);
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final models = (data['models'] as List<dynamic>?) ?? [];
+        final candidates = models.where((m) {
+          final methods =
+              (m['supportedGenerationMethods'] as List<dynamic>?) ?? [];
+          final name = (m['name'] as String?) ?? '';
+          return methods.contains('generateContent') &&
+              name.contains('gemini') &&
+              !name.contains('embedding');
+        }).toList();
+
+        if (candidates.isNotEmpty) {
+          // Prefer latest flash model automatically from API discovery
+          final flash = candidates.firstWhere(
+            (m) => (m['name'] as String).contains('flash'),
+            orElse: () => candidates.first,
+          );
+          final fullName = flash['name'] as String; // e.g. models/gemini-...
+          return fullName.replaceFirst('models/', '');
+        }
+      }
+    } catch (_) {}
+    // Fallback endpoint alias if model list query is restricted
+    return 'gemini-flash-latest';
+  }
+
+  Future<String> _callGeminiAuto(
     String apiKey,
     String systemPrompt,
     String userPrompt,
     List<({String label, String path})> images,
   ) async {
+    final autoModel = await _discoverGeminiModel(apiKey);
     final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
+      'https://generativelanguage.googleapis.com/v1beta/models/$autoModel:generateContent?key=$apiKey',
     );
 
     final parts = <Map<String, dynamic>>[
@@ -219,9 +399,7 @@ Respond empathetically, clearly, and practically in ${agent.language.englishName
         final file = File(img.path);
         if (await file.exists()) {
           final bytes = await file.readAsBytes();
-          parts.add({
-            'text': 'Image [${img.label}]:',
-          });
+          parts.add({'text': 'Image [${img.label}]:'});
           parts.add({
             'inlineData': {
               'mimeType': 'image/jpeg',
@@ -263,6 +441,7 @@ Respond empathetically, clearly, and practically in ${agent.language.englishName
     required String systemPrompt,
     required String userPrompt,
     required List<({String label, String path})> images,
+    Map<String, String> extraHeaders = const {},
   }) async {
     final userContent = <Map<String, dynamic>>[
       {'type': 'text', 'text': userPrompt},
@@ -288,6 +467,7 @@ Respond empathetically, clearly, and practically in ${agent.language.englishName
       headers: {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $apiKey',
+        ...extraHeaders,
       },
       body: jsonEncode({
         'model': model,
@@ -370,7 +550,8 @@ Return ONLY valid JSON with these exact 7 string fields:
 
     return AgentReport(
       kundaliOverview: raw,
-      horoscopeReading: 'Lagna: ${kundaliSummary['lagna']} | Rashi: ${kundaliSummary['moon_rashi']}',
+      horoscopeReading:
+          'Lagna: ${kundaliSummary['lagna']} | Rashi: ${kundaliSummary['moon_rashi']}',
       palmistryReading: raw,
       faceReading: '',
       bodySamudrikReading: '',
@@ -401,7 +582,7 @@ Return ONLY valid JSON with these exact 7 string fields:
         horoscopeReading:
             'તમારી $rashi રાશિ અને $nak નક્ષત્ર અનુસાર બુદ્ધિમત્તા, વ્યવહારકુશળતા અને પરિવાર પ્રત્યેની જવાબદારી મજબૂત છે. વર્તમાન $dasha સમયગાળો કારકિર્દી અને આર્થિક આયોજન માટે મહત્વનો છે.',
         palmistryReading:
-            'અપલોડ કરેલા $photoCount ફોટા (ડાબી/જમણી હથેળી) નોંધાયેલા છે. જીવન રેખા, મસ્તિષ્ક રેખા અને ભાગ્ય રેખાનું ઊંડાણપૂર્વક AI વિઝન વિશ્લેષણ કરવા Gemini અથવા Groq API Key ઉમેરો.',
+            'અપલોડ કરેલા $photoCount ફોટા (ડાબી/જમણી હથેળી) નોંધાયેલા છે. જીવન રેખા, મસ્તિષ્ક રેખા અને ભાગ્ય રેખાનું ઊંડાણપૂર્વક AI વિઝન વિશ્લેષણ કરવા Google Login અથવા Gemini/OpenRouter ઉમેરો.',
         faceReading:
             'ચહેરાના ફોટાના આધારે આત્મવિશ્વાસ, સ્પષ્ટ વિચારશક્તિ અને નેતૃત્વના ગુણો જોવા મળે છે.',
         bodySamudrikReading:
@@ -420,7 +601,7 @@ Return ONLY valid JSON with these exact 7 string fields:
       horoscopeReading:
           'With $lagna Ascendant and $rashi Moon in $nak Nakshatra, your chart highlights adaptability, analytical thinking, and strong family responsibility.',
       palmistryReading:
-          '$photoCount photo(s) recorded locally. Connect a Gemini or Groq API Key in Settings/Login for live AI Vision palm line analysis.',
+          '$photoCount photo(s) recorded locally. Connect Google Login (Backend Proxy) or Gemini/OpenRouter for live AI Vision palm line analysis.',
       faceReading:
           'Face photo stored on-device. Balanced forehead and expression indicate steady leadership and determination.',
       bodySamudrikReading:
@@ -441,9 +622,9 @@ Return ONLY valid JSON with these exact 7 string fields:
       return 'તમારા સંગ્રહિત AI એજન્ટ (${agent.displayName}) મુજબ:\n'
           '• લગ્ન: $lagna | રાશિ: $rashi\n'
           '• વર્તમાન દશા: $dasha\n\n'
-          'તમારા પ્રશ્ન "$question" માટે: વર્તમાન દશા અને તમારી પારિવારિક/આર્થિક વિગતો જોતાં ધીરજપૂર્વક આયોજન કરવાથી સારા પરિણામ મળશે. લાઇવ Gemini/DeepSeek/Groq જવાબ માટે API Key ઉમેરો.';
+          'તમારા પ્રશ્ન "$question" માટે: વર્તમાન દશા અને તમારી પારિવારિક/આર્થિક વિગતો જોતાં ધીરજપૂર્વક આયોજન કરવાથી સારા પરિણામ મળશે. લાઇવ AI જવાબ માટે Google Login અથવા API Key ઉમેરો.';
     }
     return 'Based on your stored AI Agent (${agent.displayName}) — Lagna: $lagna, Moon Rashi: $rashi, Active Dasha: $dasha — '
-        'steady planning aligns well with your current period. Add a Gemini, DeepSeek, or Groq API key for live AI answers to: "$question".';
+        'steady planning aligns well with your current period. Sign in with Google (Option A Proxy) or add an API key for live AI answers to: "$question".';
   }
 }

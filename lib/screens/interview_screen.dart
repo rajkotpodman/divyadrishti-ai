@@ -215,6 +215,7 @@ class _InterviewScreenState extends State<InterviewScreen> {
     final res = await aiService.generateFullReport(
       provider: widget.session.selectedProvider,
       apiKey: widget.session.activeApiKey,
+      session: widget.session,
       language: widget.language,
       answers: _answers,
       photoPaths: _photoPaths,

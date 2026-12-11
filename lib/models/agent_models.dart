@@ -21,21 +21,110 @@ enum AppLanguage {
 }
 
 enum AIProviderType {
-  gemini('gemini', 'Google Gemini', 'gemini-2.5-flash', true),
-  deepseek('deepseek', 'DeepSeek AI', 'deepseek-chat', false),
-  groq('groq', 'Groq AI', 'meta-llama/llama-4-scout-17b-16e-instruct', true);
+  gemini(
+    'gemini',
+    'Google Gemini (Default)',
+    'auto',
+    true,
+    isCompulsory: true,
+    supportsDirectOAuth: true,
+    optionalModels: [],
+  ),
+  openrouter(
+    'openrouter',
+    'OpenRouter (Free Multi-Model)',
+    'meta-llama/llama-4-scout:free',
+    true,
+    isCompulsory: false,
+    supportsDirectOAuth: true,
+    optionalModels: [
+      'meta-llama/llama-4-scout:free',
+      'qwen/qwen2.5-vl-72b-instruct:free',
+      'deepseek/deepseek-r1:free',
+      'deepseek/deepseek-chat-v3:free',
+      'mistralai/mistral-small-3.1-24b-instruct:free',
+    ],
+  ),
+  groq(
+    'groq',
+    'Groq AI (Ultra-Fast)',
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    true,
+    isCompulsory: false,
+    supportsDirectOAuth: false,
+    optionalModels: [
+      'meta-llama/llama-4-scout-17b-16e-instruct',
+      'llama-3.3-70b-versatile',
+      'qwen-qwq-32b',
+    ],
+  ),
+  deepseek(
+    'deepseek',
+    'DeepSeek AI',
+    'deepseek-chat',
+    false,
+    isCompulsory: false,
+    supportsDirectOAuth: false,
+    optionalModels: [
+      'deepseek-chat',
+      'deepseek-reasoner',
+    ],
+  ),
+  cerebras(
+    'cerebras',
+    'Cerebras AI (Ultra-Fast)',
+    'llama-3.3-70b',
+    false,
+    isCompulsory: false,
+    supportsDirectOAuth: false,
+    optionalModels: [
+      'llama-3.3-70b',
+      'qwen-3-32b',
+    ],
+  ),
+  mistral(
+    'mistral',
+    'Mistral AI',
+    'mistral-small-latest',
+    true,
+    isCompulsory: false,
+    supportsDirectOAuth: false,
+    optionalModels: [
+      'mistral-small-latest',
+      'pixtral-12b-2409',
+    ],
+  ),
+  huggingface(
+    'huggingface',
+    'Hugging Face Inference',
+    'Qwen/Qwen2.5-72B-Instruct',
+    false,
+    isCompulsory: false,
+    supportsDirectOAuth: true,
+    optionalModels: [
+      'Qwen/Qwen2.5-72B-Instruct',
+      'meta-llama/Llama-3.3-70B-Instruct',
+      'google/gemma-3-27b-it',
+    ],
+  );
 
   final String id;
   final String displayName;
   final String defaultModel;
   final bool supportsVision;
+  final bool isCompulsory;
+  final bool supportsDirectOAuth;
+  final List<String> optionalModels;
 
   const AIProviderType(
     this.id,
     this.displayName,
     this.defaultModel,
-    this.supportsVision,
-  );
+    this.supportsVision, {
+    required this.isCompulsory,
+    required this.supportsDirectOAuth,
+    required this.optionalModels,
+  });
 
   static AIProviderType fromId(String? id) {
     return AIProviderType.values.firstWhere(
@@ -49,8 +138,12 @@ class AuthSession {
   final bool isSignedIn;
   final String userEmail;
   final String userDisplayName;
-  final String authMethod; // 'google_browser', 'provider_browser', 'manual_key'
+  final String authMethod; // 'google_proxy', 'openrouter_pkce', 'huggingface_pkce', 'manual_key', 'offline_demo'
+  final String backendProxyUrl; // Option A Backend Proxy base URL
+  final String sessionToken; // Google/Backend session token
   final AIProviderType selectedProvider;
+  final Set<String> enabledOptionalProviders; // Always includes 'gemini' implicitly
+  final Map<String, String> selectedModels; // For optional providers only; Gemini is always 'auto'
   final Map<String, String> apiKeys; // provider.id -> apiKey
 
   const AuthSession({
@@ -58,7 +151,11 @@ class AuthSession {
     required this.userEmail,
     required this.userDisplayName,
     required this.authMethod,
+    required this.backendProxyUrl,
+    required this.sessionToken,
     required this.selectedProvider,
+    required this.enabledOptionalProviders,
+    required this.selectedModels,
     required this.apiKeys,
   });
 
@@ -67,18 +164,39 @@ class AuthSession {
         userEmail: '',
         userDisplayName: '',
         authMethod: '',
+        backendProxyUrl: '',
+        sessionToken: '',
         selectedProvider: AIProviderType.gemini,
+        enabledOptionalProviders: {},
+        selectedModels: {},
         apiKeys: {},
       );
 
   String get activeApiKey => apiKeys[selectedProvider.id] ?? '';
+
+  bool get isProxyActive =>
+      backendProxyUrl.trim().isNotEmpty && sessionToken.trim().isNotEmpty;
+
+  String activeModelFor(AIProviderType provider) {
+    if (provider == AIProviderType.gemini) {
+      return 'auto'; // Gemini model is always selected automatically
+    }
+    return selectedModels[provider.id] ?? provider.defaultModel;
+  }
+
+  bool isProviderEnabled(AIProviderType provider) =>
+      provider.isCompulsory || enabledOptionalProviders.contains(provider.id);
 
   AuthSession copyWith({
     bool? isSignedIn,
     String? userEmail,
     String? userDisplayName,
     String? authMethod,
+    String? backendProxyUrl,
+    String? sessionToken,
     AIProviderType? selectedProvider,
+    Set<String>? enabledOptionalProviders,
+    Map<String, String>? selectedModels,
     Map<String, String>? apiKeys,
   }) {
     return AuthSession(
@@ -86,7 +204,12 @@ class AuthSession {
       userEmail: userEmail ?? this.userEmail,
       userDisplayName: userDisplayName ?? this.userDisplayName,
       authMethod: authMethod ?? this.authMethod,
+      backendProxyUrl: backendProxyUrl ?? this.backendProxyUrl,
+      sessionToken: sessionToken ?? this.sessionToken,
       selectedProvider: selectedProvider ?? this.selectedProvider,
+      enabledOptionalProviders:
+          enabledOptionalProviders ?? this.enabledOptionalProviders,
+      selectedModels: selectedModels ?? this.selectedModels,
       apiKeys: apiKeys ?? this.apiKeys,
     );
   }
@@ -96,7 +219,11 @@ class AuthSession {
         'userEmail': userEmail,
         'userDisplayName': userDisplayName,
         'authMethod': authMethod,
+        'backendProxyUrl': backendProxyUrl,
+        'sessionToken': sessionToken,
         'selectedProvider': selectedProvider.id,
+        'enabledOptionalProviders': enabledOptionalProviders.toList(),
+        'selectedModels': selectedModels,
         'apiKeys': apiKeys,
       };
 
@@ -105,8 +232,19 @@ class AuthSession {
         userEmail: (json['userEmail'] as String?) ?? '',
         userDisplayName: (json['userDisplayName'] as String?) ?? '',
         authMethod: (json['authMethod'] as String?) ?? '',
+        backendProxyUrl: (json['backendProxyUrl'] as String?) ?? '',
+        sessionToken: (json['sessionToken'] as String?) ?? '',
         selectedProvider:
             AIProviderType.fromId(json['selectedProvider'] as String?),
+        enabledOptionalProviders:
+            ((json['enabledOptionalProviders'] as List<dynamic>?) ?? [])
+                .map((e) => e.toString())
+                .toSet(),
+        selectedModels:
+            (json['selectedModels'] as Map<String, dynamic>?)?.map(
+                  (k, v) => MapEntry(k, v.toString()),
+                ) ??
+                {},
         apiKeys: (json['apiKeys'] as Map<String, dynamic>?)?.map(
               (k, v) => MapEntry(k, v.toString()),
             ) ??

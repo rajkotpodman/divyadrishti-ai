@@ -7,12 +7,14 @@ import '../services/voice_service.dart';
 class AgentChatScreen extends StatefulWidget {
   final UserAgentProfile agent;
   final String apiKey;
+  final AuthSession? session;
   final void Function(UserAgentProfile updatedAgent) onAgentUpdated;
 
   const AgentChatScreen({
     super.key,
     required this.agent,
     required this.apiKey,
+    this.session,
     required this.onAgentUpdated,
   });
 
@@ -57,6 +59,7 @@ class _AgentChatScreenState extends State<AgentChatScreen> {
     final replyText = await _ai.askFollowUp(
       agent: withUser,
       apiKey: widget.apiKey,
+      session: widget.session,
       question: text,
     );
 
