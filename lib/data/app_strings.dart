@@ -50,6 +50,7 @@ class AppStrings {
       'donate_btn': '🪙 DONATION',
       'store_btn': '🛒 DIGITAL STORE',
       'github_repo': 'GitHub रिपॉजिटरी',
+      'data_secure_device': 'आपका डेटा आपके डिवाइस में पूरी तरह सुरक्षित है।',
       'vision_not_supported': 'नोट: यह मॉडल टेक्स्ट-ओनली है, फिर भी आपकी स्थायी कुंडली व फोटो मेमोरी के आधार पर सटीक मार्गदर्शन देगा।',
     },
     AppLanguage.guIN: {
@@ -90,6 +91,7 @@ class AppStrings {
       'donate_btn': '🪙 DONATION',
       'store_btn': '🛒 DIGITAL STORE',
       'github_repo': 'GitHub રિપોઝિટરી',
+      'data_secure_device': 'તમારો ડેટા તમારા ડિવાઇસમાં સંપૂર્ણપણે સુરક્ષિત છે.',
       'vision_not_supported': 'નોંધ: આ મોડેલ ટેક્સ્ટ-ઓન્લી છે, છતાં તમારી કાયમી કુંડળી અને ફોટો મેમરીના આધારે માર્ગદર્શન આપશે.',
     },
     AppLanguage.mrIN: {
@@ -261,6 +263,7 @@ class AppStrings {
       'donate_btn': '🪙 DONATION',
       'store_btn': '🛒 DIGITAL STORE',
       'github_repo': 'GitHub Repository',
+      'data_secure_device': 'Your data is fully secure in your device.',
       'vision_not_supported':
           'Note: This model is text-only, yet it still uses your stored Kundali & photo memory for guidance.',
     },

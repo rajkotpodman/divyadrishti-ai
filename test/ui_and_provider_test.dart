@@ -270,6 +270,8 @@ void main() {
       );
 
       expect(find.text('अपने Google खाते से लॉगिन करें'), findsOneWidget);
+      expect(find.text('आपका डेटा आपके डिवाइस में पूरी तरह सुरक्षित है।'),
+          findsOneWidget);
       await tester.tap(find.text('अपने Google खाते से लॉगिन करें'));
       await tester.pumpAndSettle();
 

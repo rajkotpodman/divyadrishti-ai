@@ -142,22 +142,30 @@ class ProAboutScreen extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        const Card(
+        Card(
           child: Padding(
-            padding: EdgeInsets.all(16),
+            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                const Text(
                   'Privacy & Permanent Memory',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
-                SizedBox(height: 6),
-                Text(
+                const SizedBox(height: 6),
+                const Text(
                   '• All 35+ interview answers, Kundali calculations, and uploaded photos are stored locally on your device as your Personal AI Agent.\n'
                   '• Your Google Account selection is saved permanently per AI provider so you do not have to sign in again.\n'
                   '• Astrology, Palmistry, and Samudrik Shastra readings are provided for cultural and informational guidance.',
                   style: TextStyle(fontSize: 13, height: 1.4),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  AppStrings.t(language, 'data_secure_device'),
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.green.shade800,
+                  ),
                 ),
               ],
             ),

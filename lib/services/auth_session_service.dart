@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_models.dart';
@@ -6,6 +8,11 @@ import '../models/agent_models.dart';
 class AuthSessionService {
   static const String _keySession = 'divyadrishti_auth_session_v2';
   static const String _keyLanguage = 'divyadrishti_language_v2';
+  static const String _serverClientId =
+      String.fromEnvironment('GOOGLE_SERVER_CLIENT_ID');
+
+  static const MethodChannel _accountChannel =
+      MethodChannel('com.vedickundali.vedic_kundali/accounts');
 
   bool _googleInitialized = false;
 
@@ -33,37 +40,55 @@ class AuthSessionService {
     await prefs.setString(_keySession, jsonEncode(session.toJson()));
   }
 
-  Future<void> _ensureGoogleInitialized() async {
-    if (_googleInitialized) return;
-    await GoogleSignIn.instance.initialize();
-    _googleInitialized = true;
-  }
-
   /// Opens the native Android Google Account Picker showing all Google accounts on the device.
-  /// Saves the selected account permanently for [provider] so second-time login is not needed.
+  /// Uses GoogleSignIn when `GOOGLE_SERVER_CLIENT_ID` is configured, and falls back to
+  /// Android's native `AccountManager.newChooseAccountIntent` (no serverClientId required).
   Future<({String email, String displayName, String token})>
       signInWithDeviceGoogleAccount({
     AIProviderType provider = AIProviderType.gemini,
   }) async {
-    await _ensureGoogleInitialized();
+    if (_serverClientId.isNotEmpty) {
+      try {
+        if (!_googleInitialized) {
+          await GoogleSignIn.instance.initialize(
+            serverClientId: _serverClientId,
+          );
+          _googleInitialized = true;
+        }
+        final account = await GoogleSignIn.instance.authenticate(
+          scopeHint: provider == AIProviderType.gemini
+              ? const [
+                  'email',
+                  'profile',
+                  'https://www.googleapis.com/auth/generative-language.retriever',
+                ]
+              : const ['email', 'profile'],
+        );
+        final token = account.authentication.idToken ?? '';
+        return (
+          email: account.email,
+          displayName: account.displayName ?? account.email.split('@').first,
+          token: token,
+        );
+      } catch (_) {
+        // Fall through to native Android AccountManager picker
+      }
+    }
 
-    // Sign out first only if switching accounts for another provider
-    final account = await GoogleSignIn.instance.authenticate(
-      scopeHint: provider == AIProviderType.gemini
-          ? const [
-              'email',
-              'profile',
-              'https://www.googleapis.com/auth/generative-language.retriever',
-            ]
-          : const ['email', 'profile'],
-    );
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      final email =
+          await _accountChannel.invokeMethod<String>('pickGoogleAccount');
+      if (email != null && email.trim().isNotEmpty) {
+        final cleanEmail = email.trim();
+        return (
+          email: cleanEmail,
+          displayName: cleanEmail.split('@').first,
+          token: '',
+        );
+      }
+      throw Exception('No Google account selected on device.');
+    }
 
-    final auth = account.authentication;
-    final token = auth.idToken ?? '';
-    return (
-      email: account.email,
-      displayName: account.displayName ?? account.email.split('@').first,
-      token: token,
-    );
+    throw Exception('Native Google account picker is available on Android.');
   }
 }
