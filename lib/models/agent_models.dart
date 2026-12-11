@@ -2,8 +2,18 @@ import 'dart:convert';
 import 'kundali_models.dart';
 
 enum AppLanguage {
-  guIN('gu-IN', 'Gujarati', 'ગુજરાતી'),
   hiIN('hi-IN', 'Hindi', 'हिन्दी'),
+  guIN('gu-IN', 'Gujarati', 'ગુજરાતી'),
+  mrIN('mr-IN', 'Marathi', 'मराठी'),
+  taIN('ta-IN', 'Tamil', 'தமிழ்'),
+  teIN('te-IN', 'Telugu', 'తెలుగు'),
+  knIN('kn-IN', 'Kannada', 'ಕನ್ನಡ'),
+  mlIN('ml-IN', 'Malayalam', 'മലയാളം'),
+  bnIN('bn-IN', 'Bengali', 'বাংলা'),
+  paIN('pa-IN', 'Punjabi', 'ਪੰਜਾਬੀ'),
+  orIN('or-IN', 'Odia', 'ଓଡ଼ିଆ'),
+  asIN('as-IN', 'Assamese', 'অসমীয়া'),
+  urIN('ur-IN', 'Urdu', 'اردو'),
   enIN('en-IN', 'English', 'English');
 
   final String localeCode;
@@ -15,7 +25,7 @@ enum AppLanguage {
   static AppLanguage fromCode(String? code) {
     return AppLanguage.values.firstWhere(
       (l) => l.localeCode == code,
-      orElse: () => AppLanguage.guIN,
+      orElse: () => AppLanguage.hiIN,
     );
   }
 }
@@ -138,23 +148,25 @@ class AuthSession {
   final bool isSignedIn;
   final String userEmail;
   final String userDisplayName;
-  final String authMethod; // 'google_proxy', 'openrouter_pkce', 'huggingface_pkce', 'manual_key', 'offline_demo'
-  final String backendProxyUrl; // Option A Backend Proxy base URL
-  final String sessionToken; // Google/Backend session token
+  final String authMethod; // 'google_device', 'offline_demo'
+  final String sessionToken; // Google OAuth access/id token
   final AIProviderType selectedProvider;
-  final Set<String> enabledOptionalProviders; // Always includes 'gemini' implicitly
-  final Map<String, String> selectedModels; // For optional providers only; Gemini is always 'auto'
-  final Map<String, String> apiKeys; // provider.id -> apiKey
+  final bool geminiEnabled; // Default true; if toggled off, active optional provider uses Gemini's permanent memory
+  final Set<String> enabledOptionalProviders;
+  final Map<String, String> providerGoogleAccounts; // provider.id -> Google email (saved permanently)
+  final Map<String, String> selectedModels; // For optional providers; Gemini is always 'auto'
+  final Map<String, String> apiKeys; // Optional internal token cache
 
   const AuthSession({
     required this.isSignedIn,
     required this.userEmail,
     required this.userDisplayName,
     required this.authMethod,
-    required this.backendProxyUrl,
     required this.sessionToken,
     required this.selectedProvider,
+    required this.geminiEnabled,
     required this.enabledOptionalProviders,
+    required this.providerGoogleAccounts,
     required this.selectedModels,
     required this.apiKeys,
   });
@@ -164,18 +176,16 @@ class AuthSession {
         userEmail: '',
         userDisplayName: '',
         authMethod: '',
-        backendProxyUrl: '',
         sessionToken: '',
         selectedProvider: AIProviderType.gemini,
+        geminiEnabled: true,
         enabledOptionalProviders: {},
+        providerGoogleAccounts: {},
         selectedModels: {},
         apiKeys: {},
       );
 
   String get activeApiKey => apiKeys[selectedProvider.id] ?? '';
-
-  bool get isProxyActive =>
-      backendProxyUrl.trim().isNotEmpty && sessionToken.trim().isNotEmpty;
 
   String activeModelFor(AIProviderType provider) {
     if (provider == AIProviderType.gemini) {
@@ -184,18 +194,25 @@ class AuthSession {
     return selectedModels[provider.id] ?? provider.defaultModel;
   }
 
-  bool isProviderEnabled(AIProviderType provider) =>
-      provider.isCompulsory || enabledOptionalProviders.contains(provider.id);
+  bool isProviderEnabled(AIProviderType provider) {
+    if (provider == AIProviderType.gemini) return geminiEnabled;
+    return enabledOptionalProviders.contains(provider.id);
+  }
+
+  bool isProviderLoggedIn(AIProviderType provider) =>
+      (providerGoogleAccounts[provider.id]?.isNotEmpty ?? false) ||
+      (provider == AIProviderType.gemini && isSignedIn);
 
   AuthSession copyWith({
     bool? isSignedIn,
     String? userEmail,
     String? userDisplayName,
     String? authMethod,
-    String? backendProxyUrl,
     String? sessionToken,
     AIProviderType? selectedProvider,
+    bool? geminiEnabled,
     Set<String>? enabledOptionalProviders,
+    Map<String, String>? providerGoogleAccounts,
     Map<String, String>? selectedModels,
     Map<String, String>? apiKeys,
   }) {
@@ -204,11 +221,13 @@ class AuthSession {
       userEmail: userEmail ?? this.userEmail,
       userDisplayName: userDisplayName ?? this.userDisplayName,
       authMethod: authMethod ?? this.authMethod,
-      backendProxyUrl: backendProxyUrl ?? this.backendProxyUrl,
       sessionToken: sessionToken ?? this.sessionToken,
       selectedProvider: selectedProvider ?? this.selectedProvider,
+      geminiEnabled: geminiEnabled ?? this.geminiEnabled,
       enabledOptionalProviders:
           enabledOptionalProviders ?? this.enabledOptionalProviders,
+      providerGoogleAccounts:
+          providerGoogleAccounts ?? this.providerGoogleAccounts,
       selectedModels: selectedModels ?? this.selectedModels,
       apiKeys: apiKeys ?? this.apiKeys,
     );
@@ -219,10 +238,11 @@ class AuthSession {
         'userEmail': userEmail,
         'userDisplayName': userDisplayName,
         'authMethod': authMethod,
-        'backendProxyUrl': backendProxyUrl,
         'sessionToken': sessionToken,
         'selectedProvider': selectedProvider.id,
+        'geminiEnabled': geminiEnabled,
         'enabledOptionalProviders': enabledOptionalProviders.toList(),
+        'providerGoogleAccounts': providerGoogleAccounts,
         'selectedModels': selectedModels,
         'apiKeys': apiKeys,
       };
@@ -232,14 +252,19 @@ class AuthSession {
         userEmail: (json['userEmail'] as String?) ?? '',
         userDisplayName: (json['userDisplayName'] as String?) ?? '',
         authMethod: (json['authMethod'] as String?) ?? '',
-        backendProxyUrl: (json['backendProxyUrl'] as String?) ?? '',
         sessionToken: (json['sessionToken'] as String?) ?? '',
         selectedProvider:
             AIProviderType.fromId(json['selectedProvider'] as String?),
+        geminiEnabled: (json['geminiEnabled'] as bool?) ?? true,
         enabledOptionalProviders:
             ((json['enabledOptionalProviders'] as List<dynamic>?) ?? [])
                 .map((e) => e.toString())
                 .toSet(),
+        providerGoogleAccounts:
+            (json['providerGoogleAccounts'] as Map<String, dynamic>?)?.map(
+                  (k, v) => MapEntry(k, v.toString()),
+                ) ??
+                {},
         selectedModels:
             (json['selectedModels'] as Map<String, dynamic>?)?.map(
                   (k, v) => MapEntry(k, v.toString()),

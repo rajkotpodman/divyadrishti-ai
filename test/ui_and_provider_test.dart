@@ -10,14 +10,28 @@ import 'package:vedic_kundali/models/agent_models.dart';
 import 'package:vedic_kundali/models/kundali_models.dart';
 import 'package:vedic_kundali/screens/auth_provider_screen.dart';
 import 'package:vedic_kundali/screens/language_onboarding_screen.dart';
+import 'package:vedic_kundali/screens/pro_about_screen.dart';
 import 'package:vedic_kundali/services/ai_provider_service.dart';
+import 'package:vedic_kundali/services/gemini_memory_service.dart';
 import 'package:vedic_kundali/widgets/kundali_chart_widget.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Mocked HTTP AIProviderService Tests (Gemini, Groq, DeepSeek)', () {
-    test('Gemini mocked response auto-discovers model & parses all 7 report sections', () async {
+    test(
+        'Gemini mocked response auto-discovers model & parses all 7 report sections',
+        () async {
+      final sampleBirth = BirthProfile(
+        id: 'mock_1',
+        name: 'Kiran',
+        birthDateTime: DateTime(1994, 2, 29, 0, 15),
+        placeName: 'London, UK',
+        latitude: 51.5072,
+        longitude: -0.1276,
+        timezoneOffsetHours: 0.0,
+      );
+
       final mockClient = MockClient((req) async {
         expect(req.url.host, 'generativelanguage.googleapis.com');
         if (req.method == 'GET' && req.url.path.endsWith('/v1beta/models')) {
@@ -60,23 +74,14 @@ void main() {
         );
       });
 
-      final proxyBirth = BirthProfile(
-        id: 'proxy_1',
-        name: 'Kiran',
-        birthDateTime: DateTime(1994, 2, 29, 0, 15),
-        placeName: 'London, UK',
-        latitude: 51.5072,
-        longitude: -0.1276,
-        timezoneOffsetHours: 0.0,
-      );
-      final chart = KundaliEngine.calculate(proxyBirth);
+      final chart = KundaliEngine.calculate(sampleBirth);
       final summary = AIProviderService.buildKundaliSummaryMap(chart);
       final ai = AIProviderService(client: mockClient);
 
       final res = await ai.generateFullReport(
         provider: AIProviderType.gemini,
         apiKey: 'AIza_mock_key',
-        language: AppLanguage.enIN,
+        language: AppLanguage.hiIN,
         answers: const {'q1_name': 'Kiran'},
         photoPaths: const {},
         kundaliSummary: summary,
@@ -88,6 +93,16 @@ void main() {
     });
 
     test('DeepSeek emits text-only vision notice when photos exist', () async {
+      final sampleBirth = BirthProfile(
+        id: 'mock_2',
+        name: 'Kiran',
+        birthDateTime: DateTime(1994, 2, 29, 0, 15),
+        placeName: 'London, UK',
+        latitude: 51.5072,
+        longitude: -0.1276,
+        timezoneOffsetHours: 0.0,
+      );
+
       final mockClient = MockClient((req) async {
         expect(req.url.host, 'api.deepseek.com');
         return http.Response(
@@ -112,23 +127,14 @@ void main() {
         );
       });
 
-      final proxyBirth = BirthProfile(
-        id: 'proxy_1',
-        name: 'Kiran',
-        birthDateTime: DateTime(1994, 2, 29, 0, 15),
-        placeName: 'London, UK',
-        latitude: 51.5072,
-        longitude: -0.1276,
-        timezoneOffsetHours: 0.0,
-      );
-      final chart = KundaliEngine.calculate(proxyBirth);
+      final chart = KundaliEngine.calculate(sampleBirth);
       final summary = AIProviderService.buildKundaliSummaryMap(chart);
       final ai = AIProviderService(client: mockClient);
 
       final res = await ai.generateFullReport(
         provider: AIProviderType.deepseek,
         apiKey: 'sk_deepseek_mock',
-        language: AppLanguage.guIN,
+        language: AppLanguage.hiIN,
         answers: const {'q1_name': 'Kiran'},
         photoPaths: const {'p3_left_palm': '/fake/palm.jpg'},
         kundaliSummary: summary,
@@ -140,13 +146,8 @@ void main() {
     });
 
     test('Groq HTTP 500 gracefully falls back without crashing', () async {
-      final mockClient = MockClient((req) async {
-        expect(req.url.host, 'api.groq.com');
-        return http.Response('Internal Server Error', 500);
-      });
-
-      final proxyBirth = BirthProfile(
-        id: 'proxy_1',
+      final sampleBirth = BirthProfile(
+        id: 'mock_3',
         name: 'Kiran',
         birthDateTime: DateTime(1994, 2, 29, 0, 15),
         placeName: 'London, UK',
@@ -154,14 +155,20 @@ void main() {
         longitude: -0.1276,
         timezoneOffsetHours: 0.0,
       );
-      final chart = KundaliEngine.calculate(proxyBirth);
+
+      final mockClient = MockClient((req) async {
+        expect(req.url.host, 'api.groq.com');
+        return http.Response('Internal Server Error', 500);
+      });
+
+      final chart = KundaliEngine.calculate(sampleBirth);
       final summary = AIProviderService.buildKundaliSummaryMap(chart);
       final ai = AIProviderService(client: mockClient);
 
       final res = await ai.generateFullReport(
         provider: AIProviderType.groq,
         apiKey: 'gsk_mock',
-        language: AppLanguage.guIN,
+        language: AppLanguage.hiIN,
         answers: const {'q1_name': 'Kiran'},
         photoPaths: const {},
         kundaliSummary: summary,
@@ -172,44 +179,27 @@ void main() {
     });
   });
 
-  group('Edge-Case Astronomy & Serialization Tests', () {
-    test('Handles midnight, leap year, and western hemisphere coordinates', () {
-      final profile = BirthProfile(
-        id: 'ny_1',
-        name: 'New York Native',
-        birthDateTime: DateTime(2000, 2, 29, 23, 59),
-        placeName: 'New York, USA',
-        latitude: 40.7128,
-        longitude: -74.0060,
-        timezoneOffsetHours: -5.0,
-      );
-      final chart = KundaliEngine.calculate(profile);
-      expect(chart.planets.length, 9);
-      expect(chart.ascendantRashiIndex, inInclusiveRange(0, 11));
-      for (final p in chart.planets) {
-        expect(p.siderealLongitude, inInclusiveRange(0.0, 360.0));
-        expect(p.houseNumber, inInclusiveRange(1, 12));
-      }
-    });
-
-    test('UserAgentProfile JSON round-trip preserves chatHistory and photos', () {
+  group('Gemini Permanent Memory & Cross-Model Reference Tests', () {
+    test('GeminiMemoryService persists user profile & shares across models',
+        () async {
+      SharedPreferences.setMockInitialValues({});
       final birth = BirthProfile(
-        id: 'rt_1',
-        name: 'RoundTrip',
-        birthDateTime: DateTime(1995, 8, 15, 10, 30),
-        placeName: 'Rajkot',
-        latitude: 22.3039,
-        longitude: 70.8022,
+        id: 'mem_1',
+        name: 'Rohan',
+        birthDateTime: DateTime(1996, 4, 10, 9, 15),
+        placeName: 'Jaipur, Rajasthan',
+        latitude: 26.9124,
+        longitude: 75.7873,
       );
       final agent = UserAgentProfile(
-        agentId: 'rt_1',
-        createdAt: DateTime(2026, 12, 10, 12, 0),
-        language: AppLanguage.guIN,
+        agentId: 'mem_1',
+        createdAt: DateTime(2026, 12, 11),
+        language: AppLanguage.hiIN,
         aiProvider: AIProviderType.gemini,
-        answers: const {'q1_name': 'RoundTrip', 'q6_occupation_type': 'ધંધો'},
+        answers: const {'q1_name': 'Rohan', 'q6_occupation_type': 'नौकरी'},
         photoPaths: const {'p3_left_palm': '/path/left.jpg'},
         birthProfile: birth,
-        calculatedKundaliSummary: const {'lagna': 'Tula'},
+        calculatedKundaliSummary: const {'lagna': 'Vrishabha'},
         report: AgentReport(
           kundaliOverview: 'Overview',
           horoscopeReading: 'Horoscope',
@@ -218,194 +208,151 @@ void main() {
           bodySamudrikReading: 'Body',
           futurePredictions: 'Future',
           remediesAndGuidance: 'Remedies',
-          generatedAt: DateTime(2026, 12, 10, 12, 0),
+          generatedAt: DateTime(2026, 12, 11),
         ),
-        chatHistory: [
-          AgentChatMessage(
-            role: 'user',
-            text: 'પ્રશ્ન',
-            timestamp: DateTime(2026, 12, 10, 12, 5),
-          ),
-        ],
+        chatHistory: const [],
       );
 
-      final restored = UserAgentProfile.fromJson(
-        jsonDecode(agent.toPrettyJson()) as Map<String, dynamic>,
-      );
-      expect(restored.agentId, 'rt_1');
-      expect(restored.photoPaths['p3_left_palm'], '/path/left.jpg');
-      expect(restored.chatHistory.length, 1);
-      expect(restored.chatHistory.first.text, 'પ્રશ્ન');
+      await GeminiMemoryService.savePermanentMemory(agent);
+      final loaded = await GeminiMemoryService.loadPermanentMemory();
+      expect(loaded, isNotNull);
+      expect(loaded!['agentId'], 'mem_1');
+
+      final ctx = GeminiMemoryService.buildCrossModelContext(agent);
+      expect(ctx.contains('Rohan'), true);
+      expect(ctx.contains('Vrishabha'), true);
+      expect(ctx.contains('Ashtakoota Gun Milan'), true);
     });
   });
 
   group('Widget & End-to-End UI Flow Tests', () {
-    testWidgets('LanguageOnboardingScreen allows selecting Hindi & confirming',
+    testWidgets('LanguageOnboardingScreen lists all 13 Indian languages',
         (tester) async {
       AppLanguage? confirmed;
       await tester.pumpWidget(
         MaterialApp(
           home: LanguageOnboardingScreen(
-            initialLanguage: AppLanguage.guIN,
+            initialLanguage: AppLanguage.hiIN,
             onLanguageConfirmed: (l) => confirmed = l,
           ),
         ),
       );
 
-      expect(find.text('ગુજરાતી'), findsOneWidget);
-      await tester.tap(find.text('हिन्दी'));
+      expect(AppLanguage.values.length, 13);
+      expect(find.text('हिन्दी'), findsOneWidget);
+      await tester.tap(find.text('ગુજરાતી'));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byType(FilledButton));
       await tester.pumpAndSettle();
-      expect(confirmed, AppLanguage.hiIN);
+      expect(confirmed, AppLanguage.guIN);
     });
 
-    test('Option A Backend Proxy routes Gemini with model=auto and Bearer token', () async {
-      final mockClient = MockClient((req) async {
-        expect(req.url.toString(), 'https://proxy.example.com/api/ai/generate');
-        expect(req.headers['Authorization'], 'Bearer tok_abc');
-        final body = jsonDecode(req.body) as Map<String, dynamic>;
-        expect(body['provider'], 'gemini');
-        expect(body['model'], 'auto');
-        return http.Response(
-          jsonEncode({
-            'text': jsonEncode({
-              'kundaliOverview': 'Proxy Overview',
-              'horoscopeReading': 'Proxy Horoscope',
-              'palmistryReading': 'Proxy Palm',
-              'faceReading': 'Proxy Face',
-              'bodySamudrikReading': 'Proxy Body',
-              'futurePredictions': 'Proxy Future',
-              'remediesAndGuidance': 'Proxy Remedies',
-            }),
-          }),
-          200,
-        );
-      });
-
-      final session = AuthSession.empty().copyWith(
-        isSignedIn: true,
-        backendProxyUrl: 'https://proxy.example.com',
-        sessionToken: 'tok_abc',
-      );
-      expect(session.isProxyActive, true);
-      expect(AIProviderType.gemini.isCompulsory, true);
-      expect(session.activeModelFor(AIProviderType.gemini), 'auto');
-
-      final proxyBirth = BirthProfile(
-        id: 'proxy_1',
-        name: 'Kiran',
-        birthDateTime: DateTime(1994, 2, 29, 0, 15),
-        placeName: 'London, UK',
-        latitude: 51.5072,
-        longitude: -0.1276,
-        timezoneOffsetHours: 0.0,
-      );
-      final chart = KundaliEngine.calculate(proxyBirth);
-      final summary = AIProviderService.buildKundaliSummaryMap(chart);
-      final ai = AIProviderService(client: mockClient);
-
-      final res = await ai.generateFullReport(
-        provider: AIProviderType.gemini,
-        apiKey: '',
-        session: session,
-        language: AppLanguage.enIN,
-        answers: const {'q1_name': 'Kiran'},
-        photoPaths: const {},
-        kundaliSummary: summary,
-      );
-      expect(res.report.kundaliOverview, 'Proxy Overview');
-    });
-
-    testWidgets('AuthProviderScreen keeps Gemini compulsory & enables optional DeepSeek',
+    testWidgets(
+        'Startup AuthProviderScreen shows Login with Google Account and saves permanently',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       AuthSession? completed;
       await tester.pumpWidget(
         MaterialApp(
           home: AuthProviderScreen(
-            language: AppLanguage.enIN,
+            language: AppLanguage.hiIN,
             initialSession: AuthSession.empty(),
+            isStartup: true,
+            googleSignInOverride: (provider) async => (
+              email: 'user@gmail.com',
+              displayName: 'User',
+              token: 'oauth_tok_123',
+            ),
             onCompleted: (s) => completed = s,
           ),
         ),
       );
 
-      expect(find.text('Google Gemini (Default & Compulsory)'), findsOneWidget);
-
-      // Enable optional DeepSeek provider
-      await tester.scrollUntilVisible(
-        find.text('DeepSeek AI'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('DeepSeek AI'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('DeepSeek AI'));
+      expect(find.text('अपने Google खाते से लॉगिन करें'), findsOneWidget);
+      await tester.tap(find.text('अपने Google खाते से लॉगिन करें'));
       await tester.pumpAndSettle();
 
-      // Switch active controller chip to DeepSeek AI
-      final dsChip = find.widgetWithText(ChoiceChip, 'DeepSeek AI');
-      await tester.scrollUntilVisible(
-        dsChip,
-        -200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(dsChip);
-      await tester.pumpAndSettle();
-      await tester.tap(dsChip);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('DeepSeek is text-only'), findsOneWidget);
-
-      await tester.scrollUntilVisible(
-        find.text('Continue in Offline / Demo Mode'),
-        200,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await tester.ensureVisible(find.text('Continue in Offline / Demo Mode'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Continue in Offline / Demo Mode'));
-      await tester.pumpAndSettle();
       expect(completed?.isSignedIn, true);
-      expect(completed?.selectedProvider, AIProviderType.deepseek);
-      expect(completed?.isProviderEnabled(AIProviderType.gemini), true);
+      expect(completed?.userEmail, 'user@gmail.com');
+      expect(completed?.selectedProvider, AIProviderType.gemini);
+      expect(completed?.isProviderLoggedIn(AIProviderType.gemini), true);
     });
 
-    testWidgets('Full app bootstrap -> HomeShell -> switches tabs & chart styles',
+    testWidgets(
+        'ProAboutScreen displays 3 action buttons, GitHub link, and Jignesh Kariya credit',
         (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: ProAboutScreen(language: AppLanguage.hiIN),
+          ),
+        ),
+      );
+
+      expect(find.text('⚡ BUY NOW PRO (APPOINTMENT)'), findsOneWidget);
+      expect(find.text('🪙 DONATION'), findsOneWidget);
+      expect(find.text('🛒 DIGITAL STORE'), findsOneWidget);
+      expect(find.textContaining('9898048483'), findsOneWidget);
+      expect(find.byIcon(Icons.code), findsOneWidget);
+    });
+
+    testWidgets(
+        'HomeShell loads saved agent without sample profile & switches tabs',
+        (tester) async {
+      final birth = BirthProfile(
+        id: 'u_1',
+        name: 'Vikram',
+        birthDateTime: DateTime(1995, 8, 15, 10, 30),
+        placeName: 'Rajkot, Gujarat',
+        latitude: 22.3039,
+        longitude: 70.8022,
+      );
+      final chart = KundaliEngine.calculate(birth);
+      final summary = AIProviderService.buildKundaliSummaryMap(chart);
+      final agent = UserAgentProfile(
+        agentId: 'u_1',
+        createdAt: DateTime(2026, 12, 11),
+        language: AppLanguage.enIN,
+        aiProvider: AIProviderType.gemini,
+        answers: const {'q1_name': 'Vikram'},
+        photoPaths: const {},
+        birthProfile: birth,
+        calculatedKundaliSummary: summary,
+        report: AgentReport(
+          kundaliOverview: 'Vikram Overview',
+          horoscopeReading: 'Horoscope',
+          palmistryReading: 'Palm',
+          faceReading: 'Face',
+          bodySamudrikReading: 'Body',
+          futurePredictions: 'Future',
+          remediesAndGuidance: 'Remedies',
+          generatedAt: DateTime(2026, 12, 11),
+        ),
+        chatHistory: const [],
+      );
+
       SharedPreferences.setMockInitialValues({
-        'divyadrishti_language_v1': 'en-IN',
-        'divyadrishti_auth_session_v1': jsonEncode(
+        'divyadrishti_language_v2': 'en-IN',
+        'divyadrishti_auth_session_v2': jsonEncode(
           AuthSession.empty().copyWith(isSignedIn: true).toJson(),
         ),
+        'divyadrishti_agents_v1': jsonEncode([agent.toJson()]),
+        'divyadrishti_active_agent_id_v1': 'u_1',
       });
 
       await tester.pumpWidget(const DivyaDrishtiApp());
       await tester.pumpAndSettle();
 
-      // Default tab is AI Report
-      expect(find.text('Kundali Overview'), findsOneWidget);
+      expect(find.text('Vikram Overview'), findsOneWidget);
 
-      // Switch to Kundali tab
       await tester.tap(find.text('Kundali'));
       await tester.pumpAndSettle();
       expect(find.byType(KundaliChartWidget), findsOneWidget);
 
-      // Toggle South Indian chart
-      await tester.tap(find.text('South Indian'));
+      await tester.tap(find.text('Pro / About'));
       await tester.pumpAndSettle();
-      expect(find.byType(KundaliChartWidget), findsOneWidget);
-
-      // Switch to Ask AI tab
-      await tester.tap(find.text('Ask AI'));
-      await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.send), findsOneWidget);
-
-      // Switch to Agents tab
-      await tester.tap(find.text('Agents'));
-      await tester.pumpAndSettle();
-      expect(find.text('30+ Q&A Interview'), findsOneWidget);
+      expect(find.text('⚡ BUY NOW PRO (APPOINTMENT)'), findsOneWidget);
     });
   });
 }

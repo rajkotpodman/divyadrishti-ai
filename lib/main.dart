@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'data/app_strings.dart';
 import 'engine/kundali_engine.dart';
 import 'models/agent_models.dart';
 import 'models/kundali_models.dart';
-import 'screens/about_privacy_screen.dart';
 import 'screens/agent_chat_screen.dart';
 import 'screens/agent_report_screen.dart';
 import 'screens/auth_provider_screen.dart';
@@ -13,9 +11,11 @@ import 'screens/interview_screen.dart';
 import 'screens/kundali_detail_screen.dart';
 import 'screens/language_onboarding_screen.dart';
 import 'screens/milan_screen.dart';
+import 'screens/pro_about_screen.dart';
 import 'services/agent_storage.dart';
 import 'services/ai_provider_service.dart';
 import 'services/auth_session_service.dart';
+import 'services/gemini_memory_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -58,7 +58,7 @@ class AppBootstrap extends StatefulWidget {
 
 class _AppBootstrapState extends State<AppBootstrap> {
   bool _loading = true;
-  AppLanguage? _language;
+  AppLanguage _language = AppLanguage.hiIN; // Default Hindi
   AuthSession _session = AuthSession.empty();
 
   @override
@@ -72,7 +72,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
     final savedSession = await AuthSessionService.loadSession();
     if (mounted) {
       setState(() {
-        _language = savedLang;
+        _language = savedLang ?? AppLanguage.hiIN;
         _session = savedSession;
         _loading = false;
       });
@@ -85,28 +85,21 @@ class _AppBootstrapState extends State<AppBootstrap> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    if (_language == null) {
-      return LanguageOnboardingScreen(
-        initialLanguage: AppLanguage.guIN,
-        onLanguageConfirmed: (selected) async {
-          await AuthSessionService.saveLanguage(selected);
-          setState(() => _language = selected);
-        },
-      );
-    }
-
+    // First step at startup: Login with your Google Account -> direct to Gemini
     if (!_session.isSignedIn) {
       return AuthProviderScreen(
-        language: _language!,
+        language: _language,
         initialSession: _session,
-        onCompleted: (updated) {
+        isStartup: true,
+        onCompleted: (updated) async {
+          await AuthSessionService.saveLanguage(_language);
           setState(() => _session = updated);
         },
       );
     }
 
     return DivyaDrishtiHomeShell(
-      language: _language!,
+      language: _language,
       session: _session,
       onLanguageChanged: (lang) async {
         await AuthSessionService.saveLanguage(lang);
@@ -151,60 +144,11 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
   }
 
   Future<void> _loadAgents() async {
-    var agents = await AgentStorage.loadAgents();
+    final agents = await AgentStorage.loadAgents();
     var activeId = await AgentStorage.loadActiveAgentId();
 
-    if (agents.isEmpty) {
-      final sampleBirth = BirthProfile(
-        id: 'sample_agent_1',
-        name: 'Aarav Patel (Sample)',
-        birthDateTime: DateTime(1995, 8, 15, 10, 30),
-        placeName: 'Rajkot, Gujarat',
-        latitude: 22.3039,
-        longitude: 70.8022,
-        timezoneOffsetHours: 5.5,
-        gender: 'Male',
-      );
-      final chart = KundaliEngine.calculate(sampleBirth);
-      final summary = AIProviderService.buildKundaliSummaryMap(chart);
-      final ai = AIProviderService();
-      final res = await ai.generateFullReport(
-        provider: widget.session.selectedProvider,
-        apiKey: '',
-        language: widget.language,
-        answers: {
-          'q1_name': sampleBirth.name,
-          'q4_birth_place': sampleBirth.placeName,
-          'q27_height': '5 ft 9 in',
-          'q28_weight': '70',
-        },
-        photoPaths: const {},
-        kundaliSummary: summary,
-      );
-      final sampleAgent = UserAgentProfile(
-        agentId: sampleBirth.id,
-        createdAt: DateTime.now(),
-        language: widget.language,
-        aiProvider: widget.session.selectedProvider,
-        answers: {
-          'q1_name': sampleBirth.name,
-          'q4_birth_place': sampleBirth.placeName,
-          'q27_height': '5 ft 9 in',
-          'q28_weight': '70',
-        },
-        photoPaths: const {},
-        birthProfile: sampleBirth,
-        calculatedKundaliSummary: summary,
-        report: res.report,
-        chatHistory: const [],
-      );
-      agents = [sampleAgent];
-      activeId = sampleAgent.agentId;
-      await AgentStorage.saveAgents(agents);
-      await AgentStorage.saveActiveAgentId(activeId);
-    }
-
-    if (activeId == null || !agents.any((a) => a.agentId == activeId)) {
+    if (agents.isNotEmpty &&
+        (activeId == null || !agents.any((a) => a.agentId == activeId))) {
       activeId = agents.first.agentId;
     }
 
@@ -214,6 +158,12 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
         _activeAgentId = activeId;
         _loading = false;
       });
+      // If user has no profile yet, go straight into the 30+ Question Interview in default language (Hindi)
+      if (agents.isEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _startNewVoiceInterview();
+        });
+      }
     }
   }
 
@@ -235,6 +185,7 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
       ),
     );
     if (created != null) {
+      await GeminiMemoryService.savePermanentMemory(created);
       setState(() {
         _agents = [created, ..._agents];
         _activeAgentId = created.agentId;
@@ -254,7 +205,8 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
       final summary = AIProviderService.buildKundaliSummaryMap(chart);
       final res = await AIProviderService().generateFullReport(
         provider: widget.session.selectedProvider,
-        apiKey: '',
+        apiKey: widget.session.activeApiKey,
+        session: widget.session,
         language: widget.language,
         answers: {'q1_name': created.name, 'q4_birth_place': created.placeName},
         photoPaths: const {},
@@ -272,6 +224,7 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
         report: res.report,
         chatHistory: const [],
       );
+      await GeminiMemoryService.savePermanentMemory(agent);
       setState(() {
         _agents = [agent, ..._agents];
         _activeAgentId = agent.agentId;
@@ -282,6 +235,7 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
   }
 
   Future<void> _updateAgent(UserAgentProfile updated) async {
+    await GeminiMemoryService.savePermanentMemory(updated);
     setState(() {
       _agents = _agents
           .map((a) => a.agentId == updated.agentId ? updated : a)
@@ -290,26 +244,13 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
     await AgentStorage.saveAgents(_agents);
   }
 
-  Future<void> _deleteAgent(UserAgentProfile agent) async {
-    if (_agents.length <= 1) return;
-    setState(() {
-      _agents = _agents.where((a) => a.agentId != agent.agentId).toList();
-      if (_activeAgentId == agent.agentId) {
-        _activeAgentId = _agents.first.agentId;
-      }
-    });
-    await AgentStorage.saveAgents(_agents);
-    if (_activeAgentId != null) {
-      await AgentStorage.saveActiveAgentId(_activeAgentId!);
-    }
-  }
-
   Future<void> _openSettingsAuth() async {
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AuthProviderScreen(
           language: widget.language,
           initialSession: widget.session,
+          isStartup: false,
           onCompleted: (updated) async {
             await widget.onSessionChanged(updated);
             if (mounted) Navigator.of(context).pop();
@@ -345,31 +286,19 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
         title: Text(active?.displayName ?? AppStrings.t(lang, 'app_title')),
         actions: [
           IconButton(
-            tooltip: 'New 30+ Q&A Voice Interview',
+            tooltip: AppStrings.t(lang, 'interview_title'),
             icon: const Icon(Icons.record_voice_over),
             onPressed: _startNewVoiceInterview,
           ),
-          PopupMenuButton<String>(
-            onSelected: (v) {
-              if (v == 'lang') _openLanguagePicker();
-              if (v == 'auth') _openSettingsAuth();
-              if (v == 'about') {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => Scaffold(
-                      appBar: AppBar(title: const Text('About & Privacy')),
-                      body: const AboutPrivacyScreen(),
-                    ),
-                  ),
-                );
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'lang', child: Text('Change Language')),
-              PopupMenuItem(
-                  value: 'auth', child: Text('Google & AI Provider Setup')),
-              PopupMenuItem(value: 'about', child: Text('Privacy & Disclaimer')),
-            ],
+          IconButton(
+            tooltip: AppStrings.t(lang, 'select_ai_controller'),
+            icon: const Icon(Icons.psychology),
+            onPressed: _openSettingsAuth,
+          ),
+          IconButton(
+            tooltip: AppStrings.t(lang, 'choose_language'),
+            icon: const Icon(Icons.translate),
+            onPressed: _openLanguagePicker,
           ),
         ],
       ),
@@ -380,10 +309,10 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
               children: [
                 active != null
                     ? AgentReportScreen(agent: active)
-                    : const SizedBox.shrink(),
+                    : _buildEmptyProfilePrompt(lang),
                 chartData != null
-                    ? KundaliDetailView(chartData: chartData)
-                    : const SizedBox.shrink(),
+                    ? KundaliDetailView(chartData: chartData, language: lang)
+                    : _buildEmptyProfilePrompt(lang),
                 active != null
                     ? AgentChatScreen(
                         agent: active,
@@ -391,21 +320,14 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
                         session: widget.session,
                         onAgentUpdated: _updateAgent,
                       )
-                    : const SizedBox.shrink(),
+                    : _buildEmptyProfilePrompt(lang),
                 MilanScreen(
                   profiles: _agents.map((a) => a.birthProfile).toList(),
                   onAddProfileRequested: _addQuickBirthProfile,
                 ),
-                _buildAgentsTab(),
+                ProAboutScreen(language: lang),
               ],
             ),
-      floatingActionButton: _navIndex == 4
-          ? FloatingActionButton.extended(
-              onPressed: _startNewVoiceInterview,
-              icon: const Icon(Icons.mic),
-              label: const Text('30+ Q&A Interview'),
-            )
-          : null,
       bottomNavigationBar: NavigationBar(
         selectedIndex: _navIndex,
         onDestinationSelected: (i) => setState(() => _navIndex = i),
@@ -431,60 +353,39 @@ class _DivyaDrishtiHomeShellState extends State<DivyaDrishtiHomeShell> {
             label: AppStrings.t(lang, 'tab_milan'),
           ),
           NavigationDestination(
-            icon: const Icon(Icons.smart_toy_outlined),
-            selectedIcon: const Icon(Icons.smart_toy),
-            label: AppStrings.t(lang, 'tab_agents'),
+            icon: const Icon(Icons.workspace_premium_outlined),
+            selectedIcon: const Icon(Icons.workspace_premium),
+            label: AppStrings.t(lang, 'tab_pro_about'),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildAgentsTab() {
-    final dtFmt = DateFormat('dd MMM yyyy');
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: _agents.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (ctx, i) {
-        final a = _agents[i];
-        final isSel = a.agentId == _activeAgentId;
-        return Card(
-          color: isSel
-              ? Theme.of(context)
-                  .colorScheme
-                  .primaryContainer
-                  .withValues(alpha: 0.45)
-              : null,
-          child: ListTile(
-            leading: const CircleAvatar(child: Icon(Icons.smart_toy)),
-            title: Text(
-              a.displayName,
-              style: TextStyle(
-                fontWeight: isSel ? FontWeight.bold : FontWeight.w600,
-              ),
+  Widget _buildEmptyProfilePrompt(AppLanguage lang) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.record_voice_over, size: 60, color: Color(0xFFD96B16)),
+            const SizedBox(height: 16),
+            Text(
+              AppStrings.t(lang, 'interview_title'),
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
             ),
-            subtitle: Text(
-              '${a.birthProfile.placeName} • ${dtFmt.format(a.birthProfile.birthDateTime)}\n'
-              'AI: ${a.aiProvider.displayName} • ${a.answers.length} answers',
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _startNewVoiceInterview,
+              icon: const Icon(Icons.mic),
+              label: Text(AppStrings.t(lang, 'create_my_agent')),
             ),
-            isThreeLine: true,
-            onTap: () async {
-              setState(() {
-                _activeAgentId = a.agentId;
-                _navIndex = 0;
-              });
-              await AgentStorage.saveActiveAgentId(a.agentId);
-            },
-            trailing: _agents.length > 1
-                ? IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => _deleteAgent(a),
-                  )
-                : null,
-          ),
-        );
-      },
+          ],
+        ),
+      ),
     );
   }
 }

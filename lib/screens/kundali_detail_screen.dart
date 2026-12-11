@@ -1,13 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../data/vedic_constants.dart';
+import '../models/agent_models.dart';
 import '../models/kundali_models.dart';
 import '../widgets/kundali_chart_widget.dart';
 
 class KundaliDetailView extends StatefulWidget {
   final KundaliChartData chartData;
+  final AppLanguage language;
 
-  const KundaliDetailView({super.key, required this.chartData});
+  const KundaliDetailView({
+    super.key,
+    required this.chartData,
+    this.language = AppLanguage.hiIN,
+  });
 
   @override
   State<KundaliDetailView> createState() => _KundaliDetailViewState();
@@ -41,12 +47,26 @@ class _KundaliDetailViewState extends State<KundaliDetailView>
             controller: _tabController,
             isScrollable: true,
             tabAlignment: TabAlignment.start,
-            tabs: const [
-              Tab(text: 'Chart & Panchang'),
-              Tab(text: 'Graha (Planets)'),
-              Tab(text: 'Vimshottari Dasha'),
-              Tab(text: 'Yogas & Doshas'),
-            ],
+            tabs: widget.language == AppLanguage.hiIN
+                ? const [
+                    Tab(text: 'कुंडली व पंचांग'),
+                    Tab(text: 'ग्रह स्थिति'),
+                    Tab(text: 'विंशोत्तरी दशा'),
+                    Tab(text: 'योग व दोष'),
+                  ]
+                : widget.language == AppLanguage.guIN
+                    ? const [
+                        Tab(text: 'કુંડળી અને પંચાંગ'),
+                        Tab(text: 'ગ્રહ સ્થિતિ'),
+                        Tab(text: 'વિંશોત્તરી દશા'),
+                        Tab(text: 'યોગ અને દોષ'),
+                      ]
+                    : const [
+                        Tab(text: 'Chart & Panchang'),
+                        Tab(text: 'Graha (Planets)'),
+                        Tab(text: 'Vimshottari Dasha'),
+                        Tab(text: 'Yogas & Doshas'),
+                      ],
           ),
         ),
         Expanded(

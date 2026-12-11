@@ -43,6 +43,7 @@ dependencies:
   url_launcher: ^6.3.3
   app_links: ^7.2.2
   crypto: ^3.0.8
+  google_sign_in: ^7.2.0
 
 dev_dependencies:
   flutter_test:

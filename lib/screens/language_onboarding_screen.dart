@@ -8,7 +8,7 @@ class LanguageOnboardingScreen extends StatefulWidget {
 
   const LanguageOnboardingScreen({
     super.key,
-    required this.initialLanguage,
+    this.initialLanguage = AppLanguage.hiIN,
     required this.onLanguageConfirmed,
   });
 
@@ -31,71 +31,70 @@ class _LanguageOnboardingScreenState extends State<LanguageOnboardingScreen> {
     return Scaffold(
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Spacer(),
               const Icon(
                 Icons.auto_awesome,
-                size: 64,
+                size: 52,
                 color: Color(0xFFD96B16),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               Text(
                 AppStrings.t(_selected, 'app_title'),
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                       fontWeight: FontWeight.bold,
                       color: const Color(0xFF4A1C0B),
                     ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                AppStrings.t(_selected, 'app_subtitle'),
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Colors.brown.shade700,
-                    ),
-              ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 6),
               Text(
                 AppStrings.t(_selected, 'choose_language'),
+                textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
               ),
               const SizedBox(height: 12),
-              ...AppLanguage.values.map((lang) {
-                final isSelected = lang == _selected;
-                return Card(
-                  color: isSelected
-                      ? Theme.of(context)
-                          .colorScheme
-                          .primaryContainer
-                          .withValues(alpha: 0.7)
-                      : null,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  child: ListTile(
-                    leading: Icon(
-                      isSelected
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_off,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    title: Text(
-                      lang.nativeName,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+              Expanded(
+                child: ListView.builder(
+                  itemCount: AppLanguage.values.length,
+                  itemBuilder: (ctx, i) {
+                    final lang = AppLanguage.values[i];
+                    final isSelected = lang == _selected;
+                    return Card(
+                      color: isSelected
+                          ? Theme.of(context)
+                              .colorScheme
+                              .primaryContainer
+                              .withValues(alpha: 0.7)
+                          : null,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(
+                          isSelected
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_off,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        title: Text(
+                          lang.nativeName,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text('${lang.englishName} (${lang.localeCode})'),
+                        onTap: () => setState(() => _selected = lang),
                       ),
-                    ),
-                    subtitle: Text('${lang.englishName} (${lang.localeCode})'),
-                    onTap: () => setState(() => _selected = lang),
-                  ),
-                );
-              }),
-              const Spacer(),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 12),
               FilledButton.icon(
                 onPressed: () => widget.onLanguageConfirmed(_selected),
                 icon: const Icon(Icons.arrow_forward),
